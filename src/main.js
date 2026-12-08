@@ -1,0 +1,708 @@
+import './styles/main.css';
+import { getSupabaseClient, isSupabaseConfigured } from './lib/supabase.js';
+import { escapeHtml } from './lib/format.js';
+import {
+  loadCachedData,
+  saveCachedData,
+  loadPrefs,
+  savePrefs,
+  loadSyncQueue,
+  isOfflineError,
+} from './lib/offline.js';
+import {
+  getSession,
+  signInWithEmail,
+  signUpWithEmail,
+  sendPasswordReset,
+  updatePassword,
+  updateUserPreferences,
+  signOutUser,
+} from './services/auth.js';
+import {
+  computeStockProducts,
+  fetchStockProducts,
+  createProduct,
+  updateProduct,
+  deleteProduct,
+  isLowStock,
+} from './services/products.js';
+import { fetchMovements, createMovement, deleteMovement } from './services/movements.js';
+import {
+  flushSyncQueue,
+  exportStockToCsv,
+  exportStockToJson,
+  importStockData,
+} from './services/sync.js';
+import { ICONS } from './ui/icons.js';
+import { renderAuthScreen } from './ui/authView.js';
+import { renderDashboardView } from './ui/dashboardView.js';
+import { renderStockView } from './ui/stockView.js';
+import { renderHistoryView } from './ui/historyView.js';
+import { renderSettingsView } from './ui/settingsView.js';
+import { renderModalsMarkup, initModals } from './ui/modals.js';
+import { destroyDashboardCharts } from './ui/charts.js';
+import { initPwa, canOfferInstall, triggerInstallPrompt } from './pwa.js';
+
+const rootEl = document.getElementById('app');
+const supabase = getSupabaseClient();
+
+const state = {
+  user: null,
+  authMode: 'login', // 'login' | 'signup' | 'reset' | 'recovery'
+  authError: null,
+  authMessage: null,
+  route: 'dashboard', // 'dashboard' | 'stock' | 'history' | 'settings'
+  period: 'month', // 'month' | '3months' | 'year'
+  currency: 'EUR',
+  products: [],
+  movements: [],
+  stockFilters: { search: '', category: 'all', onlyAlerts: false },
+  historyFilters: { produitId: '', type: 'all', startDate: '', endDate: '' },
+  isOnline: typeof navigator !== 'undefined' ? navigator.onLine : true,
+  isSyncing: false,
+  pendingCount: 0,
+  canInstall: canOfferInstall(),
+};
+
+let modalsApi = null;
+let realtimeChannel = null;
+
+function showToast(message, variant = 'info') {
+  let container = document.getElementById('toast-container');
+  if (!container) {
+    container = document.createElement('div');
+    container.id = 'toast-container';
+    container.className = 'toast-container';
+    container.setAttribute('aria-live', 'polite');
+    document.body.appendChild(container);
+  }
+  const toast = document.createElement('div');
+  toast.className = `toast ${variant}`;
+  toast.textContent = message;
+  container.appendChild(toast);
+  setTimeout(() => toast.remove(), 4200);
+}
+
+function downloadFile(filename, content, mimeType) {
+  const blob = new Blob([content], { type: mimeType });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  URL.revokeObjectURL(url);
+}
+
+async function syncAndRefresh({ silent = false } = {}) {
+  if (!supabase || !state.user) return;
+  state.pendingCount = loadSyncQueue(state.user.id).length;
+
+  if (!state.isOnline) {
+    renderShellAndView();
+    return;
+  }
+
+  state.isSyncing = true;
+  renderStatusBanner();
+
+  try {
+    const flushResult = await flushSyncQueue(supabase, state.user.id);
+    if (flushResult.synced > 0 && !silent) {
+      showToast(`${flushResult.synced} modification(s) hors ligne synchronisée(s).`, 'success');
+    }
+
+    const [stockRows, movRows] = await Promise.all([
+      fetchStockProducts(supabase),
+      fetchMovements(supabase),
+    ]);
+
+    state.products = stockRows;
+    state.movements = movRows;
+    state.pendingCount = loadSyncQueue(state.user.id).length;
+
+    saveCachedData(state.user.id, {
+      products: stockRows,
+      movements: movRows,
+    });
+  } catch (err) {
+    if (isOfflineError(err)) {
+      state.isOnline = false;
+    } else if (!silent) {
+      showToast(err.message || 'Erreur lors de la synchronisation.', 'error');
+    }
+  } finally {
+    state.isSyncing = false;
+    renderShellAndView();
+  }
+}
+
+function subscribeRealtime() {
+  if (!supabase || !state.user) return;
+  if (realtimeChannel) {
+    supabase.removeChannel(realtimeChannel);
+    realtimeChannel = null;
+  }
+
+  realtimeChannel = supabase
+    .channel(`stock-sync-${state.user.id}`)
+    .on(
+      'postgres_changes',
+      { event: '*', schema: 'public', table: 'produits', filter: `user_id=eq.${state.user.id}` },
+      () => syncAndRefresh({ silent: true })
+    )
+    .on(
+      'postgres_changes',
+      { event: '*', schema: 'public', table: 'mouvements', filter: `user_id=eq.${state.user.id}` },
+      () => syncAndRefresh({ silent: true })
+    )
+    .subscribe();
+}
+
+function applyOptimisticCache() {
+  if (!state.user) return;
+  state.products = computeStockProducts(state.products, state.movements);
+  state.pendingCount = loadSyncQueue(state.user.id).length;
+  saveCachedData(state.user.id, {
+    products: state.products,
+    movements: state.movements,
+  });
+}
+
+function renderStatusBanner() {
+  const bannerSlot = document.getElementById('status-banner-slot');
+  if (!bannerSlot) return;
+
+  if (!state.isOnline) {
+    bannerSlot.innerHTML = `
+      <div class="status-banner offline" role="status">
+        <span>
+          <strong>Vous êtes hors ligne.</strong> Les données en cache sont affichées${
+            state.pendingCount > 0
+              ? ` (${state.pendingCount} modification(s) en attente de synchronisation).`
+              : '. Vos modifications seront synchronisées dès le retour de la connexion.'
+          }
+        </span>
+      </div>
+    `;
+    return;
+  }
+
+  if (state.isSyncing) {
+    bannerSlot.innerHTML = `
+      <div class="status-banner syncing" role="status">
+        <span>Synchronisation avec Supabase en cours...</span>
+      </div>
+    `;
+    return;
+  }
+
+  if (state.pendingCount > 0) {
+    bannerSlot.innerHTML = `
+      <div class="status-banner offline" role="status">
+        <span>${state.pendingCount} modification(s) en attente de synchronisation.</span>
+        <button type="button" class="btn btn-primary btn-sm" id="banner-sync-btn">Synchroniser</button>
+      </div>
+    `;
+    bannerSlot.querySelector('#banner-sync-btn')?.addEventListener('click', () => syncAndRefresh());
+    return;
+  }
+
+  bannerSlot.innerHTML = '';
+}
+
+function renderActiveView() {
+  const viewContainer = document.getElementById('view-container');
+  if (!viewContainer) return;
+
+  destroyDashboardCharts();
+
+  const commonHandlers = {
+    onNavigate: (route) => {
+      state.route = route;
+      renderShellAndView();
+    },
+    onOpenProductModal: (productId) => {
+      const product = productId ? state.products.find((p) => p.id === productId) : null;
+      modalsApi?.openProductModal(product);
+    },
+    onOpenMovementModal: (opts) => {
+      const opened = modalsApi?.openMovementModal(opts);
+      if (opened === false) {
+        showToast("Ajoutez d'abord un produit avant d'enregistrer un mouvement.", 'info');
+      }
+    },
+  };
+
+  if (state.route === 'dashboard') {
+    renderDashboardView(viewContainer, state, {
+      ...commonHandlers,
+      onChangePeriod: (period) => {
+        state.period = period;
+        renderActiveView();
+      },
+    });
+  } else if (state.route === 'stock') {
+    renderStockView(viewContainer, state, {
+      ...commonHandlers,
+      onDeleteProduct: async (productId) => {
+        const prod = state.products.find((p) => p.id === productId);
+        if (!prod) return;
+        const ok = await modalsApi.openConfirmDialog(
+          `Supprimer définitivement « ${prod.nom} » ainsi que tout son historique de mouvements ?`
+        );
+        if (!ok) return;
+        try {
+          const res = await deleteProduct(supabase, state.user.id, productId);
+          state.products = state.products.filter((p) => p.id !== productId);
+          state.movements = state.movements.filter((m) => m.produit_id !== productId);
+          applyOptimisticCache();
+          renderShellAndView();
+          showToast(
+            res.queued ? 'Suppression enregistrée hors ligne.' : 'Produit supprimé.',
+            'success'
+          );
+        } catch (err) {
+          showToast(err.message, 'error');
+        }
+      },
+    });
+  } else if (state.route === 'history') {
+    renderHistoryView(viewContainer, state, {
+      ...commonHandlers,
+      onFilterChange: (patch) => {
+        state.historyFilters = { ...state.historyFilters, ...patch };
+        renderActiveView();
+      },
+      onDeleteMovement: async (movementId) => {
+        const ok = await modalsApi.openConfirmDialog(
+          'Supprimer ce mouvement ? La quantité restante du produit sera recalculée.'
+        );
+        if (!ok) return;
+        try {
+          const res = await deleteMovement(supabase, state.user.id, movementId);
+          state.movements = state.movements.filter((m) => m.id !== movementId);
+          applyOptimisticCache();
+          renderShellAndView();
+          showToast(
+            res.queued ? 'Suppression mise en file d’attente.' : 'Mouvement supprimé.',
+            'success'
+          );
+        } catch (err) {
+          showToast(err.message, 'error');
+        }
+      },
+    });
+  } else if (state.route === 'settings') {
+    renderSettingsView(viewContainer, state, {
+      onChangeCurrency: async (currency) => {
+        state.currency = currency;
+        savePrefs(state.user.id, { currency });
+        try {
+          if (state.isOnline) {
+            await updateUserPreferences(supabase, { currency });
+          }
+          showToast('Devise enregistrée et synchronisée.', 'success');
+        } catch {
+          showToast('Devise enregistrée localement.', 'info');
+        }
+        renderShellAndView();
+      },
+      onExportCsv: () => {
+        const csv = exportStockToCsv(state.products);
+        downloadFile(`stock-${new Date().toISOString().slice(0, 10)}.csv`, csv, 'text/csv;charset=utf-8');
+        showToast('Export CSV téléchargé.', 'success');
+      },
+      onExportJson: () => {
+        const json = exportStockToJson(state.products, state.movements, state.currency);
+        downloadFile(`sauvegarde-stock-${new Date().toISOString().slice(0, 10)}.json`, json, 'application/json');
+        showToast('Sauvegarde JSON téléchargée.', 'success');
+      },
+      onImportFile: async (file) => {
+        try {
+          const text = await file.text();
+          const res = await importStockData(supabase, state.user.id, file.name, text);
+          await syncAndRefresh({ silent: true });
+          showToast(
+            `Import réussi : ${res.importedProducts} produit(s) et ${res.importedMovements} mouvement(s).`,
+            'success'
+          );
+        } catch (err) {
+          showToast(err.message || 'Erreur lors de l’import.', 'error');
+        }
+      },
+      onManualSync: () => syncAndRefresh(),
+      onInstallApp: () => triggerInstallPrompt(modalsApi?.iosDialog),
+      onLogout: async () => {
+        await signOutUser(supabase);
+      },
+      onNotify: (msg, variant) => showToast(msg, variant),
+    });
+  }
+}
+
+function renderShellAndView() {
+  if (!state.user || state.authMode === 'recovery') {
+    destroyDashboardCharts();
+    modalsApi = null;
+    renderAuthScreen(rootEl, {
+      mode: state.authMode,
+      error: state.authError,
+      message: state.authMessage,
+      configured: isSupabaseConfigured(),
+      handlers: {
+        onModeChange: (mode) => {
+          state.authMode = mode;
+          state.authError = null;
+          state.authMessage = null;
+          renderShellAndView();
+        },
+        onSubmitMain: async ({ mode, email, password, fullName }) => {
+          state.authError = null;
+          state.authMessage = null;
+          try {
+            if (mode === 'signup') {
+              const res = await signUpWithEmail(supabase, { email, password, fullName });
+              if (res.needsEmailConfirmation) {
+                state.authMessage =
+                  'Compte créé ! Vérifiez votre boîte mail pour confirmer votre adresse avant de vous connecter.';
+                state.authMode = 'login';
+              }
+            } else {
+              await signInWithEmail(supabase, { email, password });
+            }
+          } catch (err) {
+            state.authError = err.message;
+          }
+          renderShellAndView();
+        },
+        onSubmitReset: async (email) => {
+          state.authError = null;
+          state.authMessage = null;
+          try {
+            await sendPasswordReset(supabase, email, window.location.origin);
+            state.authMessage =
+              'Un email de réinitialisation vient de vous être envoyé (pensez à vérifier vos spams).';
+          } catch (err) {
+            state.authError = err.message;
+          }
+          renderShellAndView();
+        },
+        onSubmitRecovery: async (newPassword) => {
+          state.authError = null;
+          state.authMessage = null;
+          try {
+            await updatePassword(supabase, newPassword);
+            state.authMode = 'login';
+            showToast('Mot de passe mis à jour avec succès.', 'success');
+          } catch (err) {
+            state.authError = err.message;
+          }
+          renderShellAndView();
+        },
+      },
+    });
+    return;
+  }
+
+  const alertCount = state.products.filter((p) => isLowStock(p)).length;
+  const displayName =
+    state.user.user_metadata?.full_name || state.user.email?.split('@')[0] || 'Mon espace';
+  const initials = displayName.slice(0, 2).toUpperCase();
+
+  if (!document.getElementById('app-shell-root')) {
+    rootEl.innerHTML = `
+      <div id="app-shell-root" class="app-shell">
+        <aside class="sidebar" aria-label="Menu principal">
+          <div>
+            <div class="brand">
+              ${ICONS.logo}
+              <span>StockFlow</span>
+              <span class="brand-badge">Sync</span>
+            </div>
+            <nav aria-label="Navigation principale">
+              <ul class="nav-list">
+                <li>
+                  <button type="button" class="nav-btn" data-route="dashboard">
+                    ${ICONS.dashboard}
+                    <span>Tableau de bord</span>
+                  </button>
+                </li>
+                <li>
+                  <button type="button" class="nav-btn" data-route="stock">
+                    ${ICONS.stock}
+                    <span>Liste du stock</span>
+                  </button>
+                </li>
+                <li>
+                  <button type="button" class="nav-btn" data-route="history">
+                    ${ICONS.history}
+                    <span>Historique</span>
+                  </button>
+                </li>
+                <li>
+                  <button type="button" class="nav-btn" data-route="settings">
+                    ${ICONS.settings}
+                    <span>Paramètres</span>
+                  </button>
+                </li>
+              </ul>
+            </nav>
+          </div>
+
+          <div style="display:flex;flex-direction:column;gap:0.75rem;">
+            <div class="sidebar-card" id="sidebar-install-card" hidden>
+              <strong>Application mobile & bureau</strong>
+              <p>Installez StockFlow pour accéder à votre stock en 1 clic, même hors ligne.</p>
+              <button type="button" class="btn btn-accent btn-sm" id="sidebar-install-btn">
+                Installer l'application
+              </button>
+            </div>
+
+            <button type="button" class="nav-btn" id="sidebar-logout-btn">
+              ${ICONS.logout}
+              <span>Déconnexion</span>
+            </button>
+          </div>
+        </aside>
+
+        <div class="main-column">
+          <header class="topbar">
+            <div class="topbar-left">
+              <div class="mobile-brand">
+                ${ICONS.logo}
+                <span>StockFlow</span>
+              </div>
+              <div class="topbar-search">
+                ${ICONS.search}
+                <input id="global-search-input" type="search" placeholder="Rechercher un produit dans le stock..." aria-label="Rechercher un produit dans le stock" />
+              </div>
+            </div>
+
+            <div class="topbar-actions">
+              <button type="button" class="btn btn-accent btn-sm" id="topbar-install-btn" hidden>
+                Installer l'application
+              </button>
+              <button type="button" class="alert-pill" id="topbar-alert-btn" aria-label="Voir les produits en alerte">
+                ${ICONS.bell}
+                <span class="alert-badge" id="topbar-alert-count" hidden>0</span>
+              </button>
+              <div class="user-chip">
+                <div class="user-avatar" id="user-avatar-initials"></div>
+                <div class="user-meta">
+                  <span id="user-display-name"></span>
+                  <small id="user-email-label"></small>
+                </div>
+              </div>
+            </div>
+          </header>
+
+          <main class="main-content">
+            <div id="status-banner-slot"></div>
+            <div id="view-container"></div>
+          </main>
+        </div>
+
+        <nav class="mobile-bottom-nav" aria-label="Navigation mobile">
+          <button type="button" class="mobile-bottom-btn" data-route="dashboard">
+            ${ICONS.dashboard}
+            <span>Accueil</span>
+          </button>
+          <button type="button" class="mobile-bottom-btn" data-route="stock">
+            ${ICONS.stock}
+            <span>Stock</span>
+          </button>
+          <button type="button" class="mobile-bottom-btn" data-route="history">
+            ${ICONS.history}
+            <span>Historique</span>
+          </button>
+          <button type="button" class="mobile-bottom-btn" data-route="settings">
+            ${ICONS.settings}
+            <span>Paramètres</span>
+          </button>
+        </nav>
+
+        ${renderModalsMarkup()}
+      </div>
+    `;
+
+    modalsApi = initModals(rootEl, {
+      getProducts: () => state.products,
+      onSaveProduct: async (payload) => {
+        if (payload.id) {
+          const res = await updateProduct(supabase, state.user.id, payload.id, payload);
+          state.products = state.products.map((p) =>
+            p.id === payload.id ? { ...p, ...res.record } : p
+          );
+          applyOptimisticCache();
+          renderShellAndView();
+          showToast(
+            res.queued ? 'Modification enregistrée hors ligne.' : 'Produit modifié.',
+            'success'
+          );
+        } else {
+          const res = await createProduct(supabase, state.user.id, payload);
+          state.products = [res.record, ...state.products];
+          applyOptimisticCache();
+          renderShellAndView();
+          showToast(
+            res.queued ? 'Produit ajouté hors ligne.' : 'Produit ajouté au stock.',
+            'success'
+          );
+        }
+      },
+      onSaveMovement: async (payload, availableStock) => {
+        const res = await createMovement(supabase, state.user.id, payload, availableStock);
+        const prod = state.products.find((p) => p.id === payload.produit_id);
+        const enriched = {
+          ...res.record,
+          produits: res.record.produits || (prod ? { nom: prod.nom, unite: prod.unite, categorie: prod.categorie } : null),
+        };
+        state.movements = [enriched, ...state.movements];
+        applyOptimisticCache();
+        renderShellAndView();
+        showToast(
+          res.queued ? 'Mouvement enregistré hors ligne.' : 'Mouvement enregistré.',
+          'success'
+        );
+      },
+    });
+
+    rootEl.querySelectorAll('[data-route]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        state.route = btn.getAttribute('data-route');
+        renderShellAndView();
+      });
+    });
+
+    rootEl.querySelector('#global-search-input')?.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') {
+        state.stockFilters.search = e.target.value;
+        state.route = 'stock';
+        renderShellAndView();
+      }
+    });
+
+    rootEl.querySelector('#topbar-alert-btn')?.addEventListener('click', () => {
+      state.stockFilters.onlyAlerts = true;
+      state.route = 'stock';
+      renderShellAndView();
+    });
+
+    rootEl.querySelector('#sidebar-install-btn')?.addEventListener('click', () => {
+      triggerInstallPrompt(modalsApi?.iosDialog);
+    });
+    rootEl.querySelector('#topbar-install-btn')?.addEventListener('click', () => {
+      triggerInstallPrompt(modalsApi?.iosDialog);
+    });
+
+    rootEl.querySelector('#sidebar-logout-btn')?.addEventListener('click', async () => {
+      await signOutUser(supabase);
+    });
+  }
+
+  // Mise à jour des états dynamiques du shell
+  rootEl.querySelectorAll('[data-route]').forEach((btn) => {
+    const isCurrent = btn.getAttribute('data-route') === state.route;
+    if (isCurrent) btn.setAttribute('aria-current', 'page');
+    else btn.removeAttribute('aria-current');
+  });
+
+  rootEl.querySelector('#user-avatar-initials').textContent = initials;
+  rootEl.querySelector('#user-display-name').textContent = displayName;
+  rootEl.querySelector('#user-email-label').textContent = state.user.email || '';
+
+  const alertBadge = rootEl.querySelector('#topbar-alert-count');
+  alertBadge.textContent = String(alertCount);
+  alertBadge.hidden = alertCount === 0;
+
+  const sidebarInstall = rootEl.querySelector('#sidebar-install-card');
+  const topbarInstall = rootEl.querySelector('#topbar-install-btn');
+  if (sidebarInstall) sidebarInstall.hidden = !state.canInstall;
+  if (topbarInstall) topbarInstall.hidden = !state.canInstall;
+
+  renderStatusBanner();
+  renderActiveView();
+}
+
+async function bootstrap() {
+  initPwa({
+    onInstallAvailabilityChange: (available) => {
+      state.canInstall = available;
+      const sidebarInstall = document.getElementById('sidebar-install-card');
+      const topbarInstall = document.getElementById('topbar-install-btn');
+      if (sidebarInstall) sidebarInstall.hidden = !available;
+      if (topbarInstall) topbarInstall.hidden = !available;
+    },
+    onNetworkChange: (online) => {
+      state.isOnline = online;
+      renderStatusBanner();
+      if (online && state.user) {
+        syncAndRefresh();
+      }
+    },
+  });
+
+  if (!supabase) {
+    renderShellAndView();
+    return;
+  }
+
+  try {
+    const { user } = await getSession(supabase);
+    if (user) {
+      await handleSignedIn(user);
+    } else {
+      renderShellAndView();
+    }
+  } catch {
+    renderShellAndView();
+  }
+
+  supabase.auth.onAuthStateChange(async (event, session) => {
+    if (event === 'PASSWORD_RECOVERY') {
+      state.user = session?.user ?? null;
+      state.authMode = 'recovery';
+      renderShellAndView();
+      return;
+    }
+
+    if (event === 'SIGNED_IN' && session?.user) {
+      if (state.authMode !== 'recovery') {
+        await handleSignedIn(session.user);
+      }
+    } else if (event === 'SIGNED_OUT') {
+      state.user = null;
+      state.products = [];
+      state.movements = [];
+      state.authMode = 'login';
+      if (realtimeChannel) {
+        supabase.removeChannel(realtimeChannel);
+        realtimeChannel = null;
+      }
+      renderShellAndView();
+    }
+  });
+}
+
+async function handleSignedIn(user) {
+  state.user = user;
+  state.authError = null;
+  state.authMessage = null;
+
+  const prefs = loadPrefs(user.id);
+  state.currency = user.user_metadata?.currency || prefs.currency || 'EUR';
+
+  // Affichage immédiat du cache hors ligne pendant la synchronisation
+  const cached = loadCachedData(user.id);
+  state.products = computeStockProducts(cached.products, cached.movements);
+  state.movements = cached.movements || [];
+  state.pendingCount = loadSyncQueue(user.id).length;
+
+  renderShellAndView();
+  subscribeRealtime();
+  await syncAndRefresh({ silent: true });
+}
+
+bootstrap();
