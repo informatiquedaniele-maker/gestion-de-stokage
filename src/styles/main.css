@@ -1263,6 +1263,7 @@ dialog::backdrop {
   }
 
   .topbar {
+    position: static;
     padding: 0.75rem 1rem;
     gap: 0.65rem;
   }
@@ -1351,9 +1352,10 @@ dialog::backdrop {
 
 @media (max-width: 520px) {
   select.topbar-currency {
-    min-width: 72px;
+    min-width: 68px;
+    max-width: 112px;
     padding: 0 0.45rem;
-    font-size: 0.82rem;
+    font-size: 0.95rem;
   }
   .topbar-actions {
     gap: 0.45rem;

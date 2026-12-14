@@ -12,6 +12,30 @@
     <link rel="icon" type="image/png" sizes="192x192" href="/icons/icon-192.png" />
     <link rel="apple-touch-icon" href="/icons/icon-192.png" />
     <title>StockFlow — Gestion de stock</title>
+    <script>
+      // En développement local (localhost), désinscrit tout ancien Service Worker
+      // pour éviter qu'un cache obsolète ne bloque les mises à jour de l'interface.
+      if (
+        (location.hostname === 'localhost' || location.hostname === '127.0.0.1') &&
+        'serviceWorker' in navigator
+      ) {
+        navigator.serviceWorker.getRegistrations().then(function (regs) {
+          if (regs.length > 0) {
+            Promise.all(regs.map(function (r) { return r.unregister(); })).then(function () {
+              if ('caches' in window) {
+                caches.keys().then(function (keys) {
+                  Promise.all(keys.map(function (k) { return caches.delete(k); })).then(function () {
+                    location.reload();
+                  });
+                });
+              } else {
+                location.reload();
+              }
+            });
+          }
+        });
+      }
+    </script>
   </head>
   <body>
     <div id="app"></div>

@@ -160,9 +160,14 @@ describe('Étape 8 — Interface, Paramètres et Synchronisation', () => {
     expect(css).toContain('dialog[open]');
     expect(css).toContain('@container (width < 680px)');
     expect(css).toContain('.topbar-search input#global-search-input');
+    expect(css).toContain('position: static;');
 
     const mainJs = fs.readFileSync(path.resolve(process.cwd(), 'src', 'main.js'), 'utf-8');
     expect(mainJs).not.toContain('id="topbar-install-btn"');
+    expect(mainJs).toContain('id="topbar-currency-select"');
+
+    const sw = fs.readFileSync(path.resolve(process.cwd(), 'public', 'sw.js'), 'utf-8');
+    expect(sw).toContain('stockflow-shell-v3');
   });
 
   it('prend en charge plusieurs devises (EUR, USD, GBP, XOF, personnalisée)', async () => {
