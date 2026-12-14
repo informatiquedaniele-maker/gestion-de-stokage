@@ -159,6 +159,10 @@ describe('Étape 8 — Interface, Paramètres et Synchronisation', () => {
     expect(css).toContain('env(safe-area-inset-bottom, 0px)');
     expect(css).toContain('dialog[open]');
     expect(css).toContain('@container (width < 680px)');
+    expect(css).toContain('.topbar-search input#global-search-input');
+
+    const mainJs = fs.readFileSync(path.resolve(process.cwd(), 'src', 'main.js'), 'utf-8');
+    expect(mainJs).not.toContain('id="topbar-install-btn"');
   });
 
   it('prend en charge plusieurs devises (EUR, USD, GBP, XOF, personnalisée)', async () => {

@@ -2,7 +2,7 @@ import { ICONS } from './icons.js';
 import { CURRENCIES, escapeHtml, normalizeCurrencyCode } from '../lib/format.js';
 
 export function renderSettingsView(container, state, handlers) {
-  const { user, currency, pendingCount, canInstall, isOnline } = state;
+  const { user, currency, pendingCount, canInstall, isInstalled, isOnline } = state;
   const isCustomCurrency = !CURRENCIES.some((c) => c.code === currency);
 
   container.innerHTML = `
@@ -79,11 +79,11 @@ export function renderSettingsView(container, state, handlers) {
             <span>Synchroniser maintenant</span>
           </button>
           ${
-            canInstall
-              ? `<button type="button" class="btn btn-accent" id="settings-install-btn">
-                  <span>Installer l'application</span>
+            isInstalled
+              ? `<span class="badge badge-success" style="min-height:48px;padding:0 1rem;">Application déjà installée</span>`
+              : `<button type="button" class="btn btn-accent" id="settings-install-btn">
+                  <span>${canInstall ? "Installer l'application" : "Installer l'application (guide)"}</span>
                 </button>`
-              : ''
           }
         </div>
       </section>

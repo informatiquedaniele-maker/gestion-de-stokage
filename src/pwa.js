@@ -48,7 +48,7 @@ export function initPwa({ onInstallAvailabilityChange, onNetworkChange } = {}) {
   onInstallAvailabilityChange?.(canOfferInstall());
 }
 
-export async function triggerInstallPrompt(iosDialogElement) {
+export async function triggerInstallPrompt(helpDialogElement) {
   if (deferredPrompt) {
     deferredPrompt.prompt();
     const { outcome } = await deferredPrompt.userChoice;
@@ -57,9 +57,9 @@ export async function triggerInstallPrompt(iosDialogElement) {
     }
     return outcome;
   }
-  if (isIosSafari() && iosDialogElement) {
-    iosDialogElement.showModal();
-    return 'ios-guide';
+  if (helpDialogElement) {
+    helpDialogElement.showModal();
+    return 'guide';
   }
   return 'unavailable';
 }

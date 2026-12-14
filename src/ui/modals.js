@@ -136,22 +136,21 @@ export function renderModalsMarkup() {
       </div>
     </dialog>
 
-    <!-- Modale Instructions iPhone / iPad -->
+    <!-- Modale Instructions d'installation PWA (iPhone / Android / Ordinateur) -->
     <dialog id="ios-install-dialog" closedby="any" aria-labelledby="ios-install-title">
       <div class="dialog-header">
-        <h1 id="ios-install-title">Installer sur iPhone / iPad</h1>
+        <h1 id="ios-install-title">Installer l'application</h1>
         <form method="dialog">
           <button class="dialog-close" type="submit" aria-label="Fermer">×</button>
         </form>
       </div>
       <div class="dialog-body">
-        <p style="margin-top:0;">Pour installer <strong>StockFlow</strong> sur votre écran d'accueil iOS :</p>
-        <ol style="padding-left:1.25rem;line-height:1.7;">
-          <li>Ouvrez cette page dans <strong>Safari</strong>.</li>
-          <li>Appuyez sur le bouton <strong>Partager</strong> (carré avec une flèche vers le haut) en bas de l'écran.</li>
-          <li>Faites défiler et choisissez <strong>« Sur l'écran d'accueil »</strong>.</li>
-          <li>Appuyez sur <strong>Ajouter</strong>.</li>
-        </ol>
+        <p style="margin-top:0;">Pour installer <strong>StockFlow</strong> sur votre appareil :</p>
+        <ul style="padding-left:1.25rem;line-height:1.7;margin-bottom:0;">
+          <li><strong>iPhone / iPad (Safari) :</strong> appuyez sur <strong>Partager</strong> puis choisissez <strong>« Sur l'écran d'accueil »</strong>.</li>
+          <li><strong>Android (Chrome) :</strong> appuyez sur le menu <strong>⋮</strong> en haut à droite puis sur <strong>« Installer l'application »</strong> (ou « Ajouter à l'écran d'accueil »).</li>
+          <li><strong>Ordinateur (Chrome / Edge) :</strong> cliquez sur l'icône d'installation dans la barre d'adresse à droite.</li>
+        </ul>
         <form method="dialog" class="dialog-footer">
           <button class="btn btn-primary" value="ok" autofocus>J'ai compris</button>
         </form>

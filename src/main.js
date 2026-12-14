@@ -41,7 +41,7 @@ import { renderHistoryView } from './ui/historyView.js';
 import { renderSettingsView } from './ui/settingsView.js';
 import { renderModalsMarkup, initModals } from './ui/modals.js';
 import { destroyDashboardCharts } from './ui/charts.js';
-import { initPwa, canOfferInstall, triggerInstallPrompt } from './pwa.js';
+import { initPwa, canOfferInstall, isStandaloneMode, triggerInstallPrompt } from './pwa.js';
 
 const rootEl = document.getElementById('app');
 const supabase = getSupabaseClient();
@@ -62,6 +62,7 @@ const state = {
   isSyncing: false,
   pendingCount: 0,
   canInstall: canOfferInstall(),
+  isInstalled: isStandaloneMode(),
 };
 
 let modalsApi = null;
@@ -469,9 +470,6 @@ function renderShellAndView() {
 
             <div class="topbar-actions">
               <select id="topbar-currency-select" class="topbar-currency" aria-label="Changer de devise"></select>
-              <button type="button" class="btn btn-accent btn-sm" id="topbar-install-btn" hidden>
-                <span>Installer<span class="hide-on-xs"> l'application</span></span>
-              </button>
               <button type="button" class="alert-pill" id="topbar-alert-btn" aria-label="Voir les produits en alerte">
                 ${ICONS.bell}
                 <span class="alert-badge" id="topbar-alert-count" hidden>0</span>
@@ -592,9 +590,6 @@ function renderShellAndView() {
     rootEl.querySelector('#sidebar-install-btn')?.addEventListener('click', () => {
       triggerInstallPrompt(modalsApi?.iosDialog);
     });
-    rootEl.querySelector('#topbar-install-btn')?.addEventListener('click', () => {
-      triggerInstallPrompt(modalsApi?.iosDialog);
-    });
 
     rootEl.querySelector('#sidebar-logout-btn')?.addEventListener('click', async () => {
       await signOutUser(supabase);
@@ -636,9 +631,7 @@ function renderShellAndView() {
   }
 
   const sidebarInstall = rootEl.querySelector('#sidebar-install-card');
-  const topbarInstall = rootEl.querySelector('#topbar-install-btn');
   if (sidebarInstall) sidebarInstall.hidden = !state.canInstall;
-  if (topbarInstall) topbarInstall.hidden = !state.canInstall;
 
   renderStatusBanner();
   renderActiveView();
@@ -648,10 +641,10 @@ async function bootstrap() {
   initPwa({
     onInstallAvailabilityChange: (available) => {
       state.canInstall = available;
+      state.isInstalled = isStandaloneMode();
       const sidebarInstall = document.getElementById('sidebar-install-card');
-      const topbarInstall = document.getElementById('topbar-install-btn');
       if (sidebarInstall) sidebarInstall.hidden = !available;
-      if (topbarInstall) topbarInstall.hidden = !available;
+      if (state.route === 'settings') renderActiveView();
     },
     onNetworkChange: (online) => {
       state.isOnline = online;
