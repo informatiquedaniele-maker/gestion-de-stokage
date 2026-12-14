@@ -1,4 +1,4 @@
-const CACHE_NAME = 'stockflow-shell-v3';
+const CACHE_NAME = 'stockflow-shell-v2';
 const SHELL_ASSETS = [
   '/',
   '/index.html',
@@ -53,6 +53,7 @@ self.addEventListener('fetch', (event) => {
   }
 
   // Pour les ressources statiques (JS, CSS, icônes) : réseau d'abord puis repli cache hors ligne
+  // garantit que les mises à jour visuelles et CSS sont appliquées immédiatement en ligne
   if (url.origin === self.location.origin) {
     event.respondWith(
       fetch(request)

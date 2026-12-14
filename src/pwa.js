@@ -23,31 +23,12 @@ export function canOfferInstall() {
 export function initPwa({ onInstallAvailabilityChange, onNetworkChange } = {}) {
   if (typeof window === 'undefined') return;
 
-  const isDev = Boolean(import.meta.env?.DEV);
-
   if ('serviceWorker' in navigator) {
-    if (isDev) {
-      // Ne pas enregistrer de Service Worker en mode développement Vite
-      navigator.serviceWorker.getRegistrations().then((regs) => {
-        regs.forEach((r) => r.unregister());
+    window.addEventListener('load', () => {
+      navigator.serviceWorker.register('/sw.js').catch((err) => {
+        console.warn('Enregistrement du service worker impossible :', err);
       });
-    } else {
-      let refreshing = false;
-      navigator.serviceWorker.addEventListener('controllerchange', () => {
-        if (refreshing) return;
-        refreshing = true;
-        window.location.reload();
-      });
-
-      window.addEventListener('load', () => {
-        navigator.serviceWorker
-          .register('/sw.js', { updateViaCache: 'none' })
-          .then((reg) => reg.update().catch(() => {}))
-          .catch((err) => {
-            console.warn('Enregistrement du service worker impossible :', err);
-          });
-      });
-    }
+    });
   }
 
   window.addEventListener('beforeinstallprompt', (event) => {
