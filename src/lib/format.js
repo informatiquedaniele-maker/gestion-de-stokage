@@ -1,24 +1,62 @@
 export const CURRENCIES = [
   { code: 'EUR', label: 'Euro (€)', symbol: '€' },
   { code: 'USD', label: 'Dollar US ($)', symbol: '$' },
-  { code: 'CAD', label: 'Dollar canadien ($ CA)', symbol: '$ CA' },
-  { code: 'CHF', label: 'Franc suisse (CHF)', symbol: 'CHF' },
   { code: 'GBP', label: 'Livre sterling (£)', symbol: '£' },
+  { code: 'CHF', label: 'Franc suisse (CHF)', symbol: 'CHF' },
+  { code: 'CAD', label: 'Dollar canadien ($ CA)', symbol: '$ CA' },
   { code: 'MAD', label: 'Dirham marocain (MAD)', symbol: 'MAD' },
-  { code: 'XOF', label: 'Franc CFA (FCFA)', symbol: 'FCFA' },
+  { code: 'DZD', label: 'Dinar algérien (DA)', symbol: 'DA' },
+  { code: 'TND', label: 'Dinar tunisien (DT)', symbol: 'DT' },
+  { code: 'XOF', label: 'Franc CFA Ouest (FCFA)', symbol: 'FCFA' },
+  { code: 'XAF', label: 'Franc CFA Centre (FCFA)', symbol: 'FCFA' },
+  { code: 'JPY', label: 'Yen japonais (¥)', symbol: '¥' },
+  { code: 'CNY', label: 'Yuan chinois (¥)', symbol: '¥' },
+  { code: 'AUD', label: 'Dollar australien ($ AU)', symbol: '$ AU' },
+  { code: 'BRL', label: 'Real brésilien (R$)', symbol: 'R$' },
+  { code: 'TRY', label: 'Livre turque (₺)', symbol: '₺' },
+  { code: 'INR', label: 'Roupie indienne (₹)', symbol: '₹' },
 ];
+
+const ZERO_DECIMAL_CURRENCIES = new Set(['XOF', 'XAF', 'JPY']);
+
+export function normalizeCurrencyCode(code) {
+  const clean = String(code || 'EUR')
+    .trim()
+    .toUpperCase()
+    .replace(/[^A-Z]/g, '')
+    .slice(0, 3);
+  return clean.length === 3 ? clean : 'EUR';
+}
+
+export function getCurrencySymbol(currency = 'EUR') {
+  const code = normalizeCurrencyCode(currency);
+  const found = CURRENCIES.find((c) => c.code === code);
+  if (found) return found.symbol;
+  try {
+    const parts = new Intl.NumberFormat('fr-FR', {
+      style: 'currency',
+      currency: code,
+      currencyDisplay: 'narrowSymbol',
+    }).formatToParts(0);
+    return parts.find((p) => p.type === 'currency')?.value || code;
+  } catch {
+    return code;
+  }
+}
 
 export function formatCurrency(value, currency = 'EUR') {
   const num = Number(value) || 0;
+  const code = normalizeCurrencyCode(currency);
+  const decimals = ZERO_DECIMAL_CURRENCIES.has(code) ? 0 : 2;
   try {
     return new Intl.NumberFormat('fr-FR', {
       style: 'currency',
-      currency,
-      minimumFractionDigits: currency === 'XOF' ? 0 : 2,
-      maximumFractionDigits: currency === 'XOF' ? 0 : 2,
+      currency: code,
+      minimumFractionDigits: decimals,
+      maximumFractionDigits: decimals,
     }).format(num);
   } catch {
-    return `${num.toFixed(2)} ${currency}`;
+    return `${num.toFixed(decimals)} ${code}`;
   }
 }
 

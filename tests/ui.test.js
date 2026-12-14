@@ -147,4 +147,37 @@ describe('Étape 8 — Interface, Paramètres et Synchronisation', () => {
     expect(res.remaining).toBe(0);
     expect(upsert).toHaveBeenCalledTimes(1);
   });
+
+  it('applique les règles CSS d’adaptation mobile (téléphone)', async () => {
+    const fs = await import('node:fs');
+    const path = await import('node:path');
+    const css = fs.readFileSync(path.resolve(process.cwd(), 'src', 'styles', 'main.css'), 'utf-8');
+
+    expect(css).toContain('overflow-x: clip');
+    expect(css).toContain('minmax(min(100%, 300px), 1fr)');
+    expect(css).toContain('.mobile-bottom-nav');
+    expect(css).toContain('env(safe-area-inset-bottom, 0px)');
+    expect(css).toContain('dialog[open]');
+    expect(css).toContain('@container (width < 680px)');
+  });
+
+  it('prend en charge plusieurs devises (EUR, USD, GBP, XOF, personnalisée)', async () => {
+    const { CURRENCIES, formatCurrency, getCurrencySymbol, normalizeCurrencyCode } = await import(
+      '../src/lib/format.js'
+    );
+
+    const codes = CURRENCIES.map((c) => c.code);
+    expect(codes).toContain('EUR');
+    expect(codes).toContain('USD');
+    expect(codes).toContain('GBP');
+    expect(codes).toContain('CHF');
+    expect(codes).toContain('XOF');
+    expect(codes).toContain('MAD');
+
+    expect(formatCurrency(100, 'EUR')).toContain('€');
+    expect(formatCurrency(100, 'USD')).toContain('$');
+    expect(formatCurrency(1000, 'XOF')).toContain('1');
+    expect(normalizeCurrencyCode(' aed ')).toBe('AED');
+    expect(getCurrencySymbol('USD')).toBe('$');
+  });
 });

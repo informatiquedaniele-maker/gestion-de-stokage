@@ -1,8 +1,9 @@
 import { ICONS } from './icons.js';
-import { CURRENCIES, escapeHtml } from '../lib/format.js';
+import { CURRENCIES, escapeHtml, normalizeCurrencyCode } from '../lib/format.js';
 
 export function renderSettingsView(container, state, handlers) {
   const { user, currency, pendingCount, canInstall, isOnline } = state;
+  const isCustomCurrency = !CURRENCIES.some((c) => c.code === currency);
 
   container.innerHTML = `
     <div class="page-header">
@@ -15,7 +16,7 @@ export function renderSettingsView(container, state, handlers) {
     <div class="settings-grid">
       <section class="card">
         <h2 class="card-title" style="margin-bottom:0.5rem;">Devise et affichage</h2>
-        <p class="card-subtitle" style="margin-bottom:1rem;">La devise choisie est synchronisée sur votre compte entre téléphone et ordinateur.</p>
+        <p class="card-subtitle" style="margin-bottom:1rem;">Choisissez Euro, Dollar ou toute autre devise. Ce choix est synchronisé entre votre téléphone et votre ordinateur.</p>
         <div class="field">
           <label for="settings-currency">Devise utilisée</label>
           <select id="settings-currency">
@@ -26,7 +27,19 @@ export function renderSettingsView(container, state, handlers) {
               </option>
             `
             ).join('')}
+            <option value="CUSTOM" ${isCustomCurrency ? 'selected' : ''}>Autre devise (code ISO 3 lettres)...</option>
           </select>
+        </div>
+        <div class="field" id="custom-currency-field" ${isCustomCurrency ? '' : 'hidden'}>
+          <label for="settings-custom-currency">Code de votre devise (ex. AED, SAR, PLN, GNF)</label>
+          <input
+            id="settings-custom-currency"
+            type="text"
+            maxlength="3"
+            placeholder="Ex. AED"
+            value="${isCustomCurrency ? escapeHtml(currency) : ''}"
+            style="text-transform:uppercase;"
+          />
         </div>
         <button type="button" class="btn btn-primary" id="save-currency-btn">Enregistrer la devise</button>
       </section>
@@ -88,9 +101,32 @@ export function renderSettingsView(container, state, handlers) {
     </div>
   `;
 
+  const currencySelect = container.querySelector('#settings-currency');
+  const customField = container.querySelector('#custom-currency-field');
+  const customInput = container.querySelector('#settings-custom-currency');
+
+  currencySelect?.addEventListener('change', () => {
+    const isCustom = currencySelect.value === 'CUSTOM';
+    if (customField) customField.hidden = !isCustom;
+    if (!isCustom) {
+      handlers.onChangeCurrency(currencySelect.value);
+    } else {
+      customInput?.focus();
+    }
+  });
+
   container.querySelector('#save-currency-btn')?.addEventListener('click', () => {
-    const val = container.querySelector('#settings-currency').value;
-    handlers.onChangeCurrency(val);
+    if (currencySelect?.value === 'CUSTOM') {
+      const raw = (customInput?.value || '').trim().toUpperCase();
+      if (!/^[A-Z]{3}$/.test(raw)) {
+        handlers.onNotify('Saisissez un code devise valide sur 3 lettres (ex. USD, AED, PLN).', 'error');
+        customInput?.focus();
+        return;
+      }
+      handlers.onChangeCurrency(normalizeCurrencyCode(raw));
+      return;
+    }
+    handlers.onChangeCurrency(currencySelect.value);
   });
 
   container.querySelector('#export-csv-btn')?.addEventListener('click', () => handlers.onExportCsv());

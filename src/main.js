@@ -1,6 +1,6 @@
 import './styles/main.css';
 import { getSupabaseClient, isSupabaseConfigured } from './lib/supabase.js';
-import { escapeHtml } from './lib/format.js';
+import { CURRENCIES, escapeHtml, getCurrencySymbol, normalizeCurrencyCode } from './lib/format.js';
 import {
   loadCachedData,
   saveCachedData,
@@ -296,19 +296,7 @@ function renderActiveView() {
     });
   } else if (state.route === 'settings') {
     renderSettingsView(viewContainer, state, {
-      onChangeCurrency: async (currency) => {
-        state.currency = currency;
-        savePrefs(state.user.id, { currency });
-        try {
-          if (state.isOnline) {
-            await updateUserPreferences(supabase, { currency });
-          }
-          showToast('Devise enregistrée et synchronisée.', 'success');
-        } catch {
-          showToast('Devise enregistrée localement.', 'info');
-        }
-        renderShellAndView();
-      },
+      onChangeCurrency: (currency) => handleCurrencyChange(currency),
       onExportCsv: () => {
         const csv = exportStockToCsv(state.products);
         downloadFile(`stock-${new Date().toISOString().slice(0, 10)}.csv`, csv, 'text/csv;charset=utf-8');
@@ -469,20 +457,20 @@ function renderShellAndView() {
 
         <div class="main-column">
           <header class="topbar">
-            <div class="topbar-left">
-              <div class="mobile-brand">
-                ${ICONS.logo}
-                <span>StockFlow</span>
-              </div>
-              <div class="topbar-search">
-                ${ICONS.search}
-                <input id="global-search-input" type="search" placeholder="Rechercher un produit dans le stock..." aria-label="Rechercher un produit dans le stock" />
-              </div>
+            <div class="mobile-brand">
+              ${ICONS.logo}
+              <span>StockFlow</span>
+            </div>
+
+            <div class="topbar-search">
+              ${ICONS.search}
+              <input id="global-search-input" type="search" placeholder="Rechercher un produit..." aria-label="Rechercher un produit dans le stock" />
             </div>
 
             <div class="topbar-actions">
+              <select id="topbar-currency-select" class="topbar-currency" aria-label="Changer de devise"></select>
               <button type="button" class="btn btn-accent btn-sm" id="topbar-install-btn" hidden>
-                Installer l'application
+                <span>Installer<span class="hide-on-xs"> l'application</span></span>
               </button>
               <button type="button" class="alert-pill" id="topbar-alert-btn" aria-label="Voir les produits en alerte">
                 ${ICONS.bell}
@@ -529,6 +517,7 @@ function renderShellAndView() {
 
     modalsApi = initModals(rootEl, {
       getProducts: () => state.products,
+      getCurrency: () => state.currency,
       onSaveProduct: async (payload) => {
         if (payload.id) {
           const res = await updateProduct(supabase, state.user.id, payload.id, payload);
@@ -590,6 +579,16 @@ function renderShellAndView() {
       renderShellAndView();
     });
 
+    rootEl.querySelector('#topbar-currency-select')?.addEventListener('change', (e) => {
+      if (e.target.value === 'CUSTOM') {
+        state.route = 'settings';
+        renderShellAndView();
+        setTimeout(() => document.getElementById('settings-custom-currency')?.focus(), 0);
+        return;
+      }
+      handleCurrencyChange(e.target.value);
+    });
+
     rootEl.querySelector('#sidebar-install-btn')?.addEventListener('click', () => {
       triggerInstallPrompt(modalsApi?.iosDialog);
     });
@@ -616,6 +615,25 @@ function renderShellAndView() {
   const alertBadge = rootEl.querySelector('#topbar-alert-count');
   alertBadge.textContent = String(alertCount);
   alertBadge.hidden = alertCount === 0;
+
+  const topbarCurrency = rootEl.querySelector('#topbar-currency-select');
+  if (topbarCurrency) {
+    const isListed = CURRENCIES.some((c) => c.code === state.currency);
+    topbarCurrency.innerHTML = [
+      ...CURRENCIES.map(
+        (c) => `<option value="${c.code}">${c.code} (${escapeHtml(c.symbol)})</option>`
+      ),
+      ...(isListed
+        ? []
+        : [
+            `<option value="${escapeHtml(state.currency)}">${escapeHtml(state.currency)} (${escapeHtml(
+              getCurrencySymbol(state.currency)
+            )})</option>`,
+          ]),
+      '<option value="CUSTOM">Autre...</option>',
+    ].join('');
+    topbarCurrency.value = state.currency;
+  }
 
   const sidebarInstall = rootEl.querySelector('#sidebar-install-card');
   const topbarInstall = rootEl.querySelector('#topbar-install-btn');
@@ -684,6 +702,23 @@ async function bootstrap() {
       renderShellAndView();
     }
   });
+}
+
+async function handleCurrencyChange(rawCurrency) {
+  const currency = normalizeCurrencyCode(rawCurrency);
+  state.currency = currency;
+  if (state.user) {
+    savePrefs(state.user.id, { currency });
+    try {
+      if (state.isOnline) {
+        await updateUserPreferences(supabase, { currency });
+      }
+      showToast(`Devise changée en ${currency} (${getCurrencySymbol(currency)}).`, 'success');
+    } catch {
+      showToast(`Devise ${currency} enregistrée localement.`, 'info');
+    }
+  }
+  renderShellAndView();
 }
 
 async function handleSignedIn(user) {

@@ -1,4 +1,4 @@
-import { escapeHtml, formatNumber, toLocalDateInputValue } from '../lib/format.js';
+import { escapeHtml, formatNumber, getCurrencySymbol, toLocalDateInputValue } from '../lib/format.js';
 import { DEFAULT_CATEGORIES, DEFAULT_UNITS } from '../services/products.js';
 import { enhanceDialog, setupFormValidation } from './dialogs.js';
 
@@ -33,7 +33,7 @@ export function renderModalsMarkup() {
           </div>
 
           <div class="field">
-            <label for="prod-prix">Prix unitaire *</label>
+            <label for="prod-prix" id="prod-prix-label">Prix unitaire *</label>
             <input id="prod-prix" name="prix_unitaire" type="number" step="0.01" min="0" required value="0" data-error="prod-prix-err" />
             <div id="prod-prix-err" class="error-msg">Le prix doit être positif ou nul.</div>
           </div>
@@ -97,7 +97,7 @@ export function renderModalsMarkup() {
           </div>
 
           <div class="field">
-            <label for="mov-prix">Prix unitaire</label>
+            <label for="mov-prix" id="mov-prix-label">Prix unitaire</label>
             <input id="mov-prix" name="prix_unitaire" type="number" step="0.01" min="0" value="0" />
           </div>
 
@@ -160,7 +160,7 @@ export function renderModalsMarkup() {
   `;
 }
 
-export function initModals(root, { getProducts, onSaveProduct, onSaveMovement }) {
+export function initModals(root, { getProducts, getCurrency, onSaveProduct, onSaveMovement }) {
   const productDialog = root.querySelector('#product-dialog');
   const movementDialog = root.querySelector('#movement-dialog');
   const confirmDialog = root.querySelector('#confirm-dialog');
@@ -183,6 +183,9 @@ export function initModals(root, { getProducts, onSaveProduct, onSaveMovement })
   function openProductModal(product = null) {
     prodError.hidden = true;
     prodForm.reset();
+    const symbol = getCurrencySymbol(getCurrency?.() || 'EUR');
+    const prixLabel = root.querySelector('#prod-prix-label');
+    if (prixLabel) prixLabel.textContent = `Prix unitaire (${symbol}) *`;
     root.querySelector('#product-dialog-title').textContent = product
       ? 'Modifier le produit'
       : 'Ajouter un produit';
@@ -287,6 +290,9 @@ export function initModals(root, { getProducts, onSaveProduct, onSaveMovement })
     movSelect.value = targetId;
     const selected = products.find((p) => p.id === targetId) || products[0];
     movPrix.value = selected?.prix_unitaire ?? 0;
+    const symbol = getCurrencySymbol(getCurrency?.() || 'EUR');
+    const movPrixLabel = root.querySelector('#mov-prix-label');
+    if (movPrixLabel) movPrixLabel.textContent = `Prix unitaire (${symbol})`;
     root.querySelector('#mov-date').value = toLocalDateInputValue();
     root.querySelector('#mov-quantite').value = '1';
 
