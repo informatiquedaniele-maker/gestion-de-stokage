@@ -135,7 +135,7 @@ export function renderDashboardView(container, state, handlers) {
           <p class="card-subtitle">${periodSubtitle}</p>
         </div>
       </div>
-      <div class="chart-box" style="height:240px;">
+      <div class="chart-box chart-box-compact">
         <canvas id="chart-monthly-expenses" aria-label="Graphique en barres des dépenses"></canvas>
       </div>
     </section>
@@ -195,10 +195,10 @@ export function renderDashboardView(container, state, handlers) {
                     const prodName = m.produits?.nom || products.find((p) => p.id === m.produit_id)?.nom || 'Produit';
                     const isEntry = m.type === 'entree';
                     return `
-                      <li style="display:flex;align-items:center;justify-content:space-between;gap:0.75rem;padding:0.75rem 0;border-bottom:1px solid var(--border);">
-                        <div>
-                          <strong style="display:block;">${escapeHtml(prodName)}</strong>
-                          <small style="color:var(--text-muted);">${escapeHtml(formatDateTime(m.date_mouvement))}</small>
+                      <li class="recent-movement-item">
+                        <div class="recent-movement-info">
+                          <strong>${escapeHtml(prodName)}</strong>
+                          <small>${escapeHtml(formatDateTime(m.date_mouvement))}</small>
                         </div>
                         <span class="badge ${isEntry ? 'badge-success' : 'badge-danger'}">
                           ${isEntry ? '+' : '-'}${formatNumber(m.quantite)}

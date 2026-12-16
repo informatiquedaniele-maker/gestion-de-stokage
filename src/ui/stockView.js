@@ -36,7 +36,7 @@ function renderStockTableMarkup(filtered, totalProductsCount, currency) {
                   <div>${escapeHtml(p.nom)}</div>
                   ${
                     alert
-                      ? `<span class="badge badge-danger" style="margin-top:0.25rem;">
+                      ? `<span class="badge badge-danger stock-alert-badge">
                           ${p.quantite_restante <= 0 ? 'Rupture' : `Sous le seuil (${formatNumber(p.seuil_alerte)})`}
                         </span>`
                       : ''
@@ -102,7 +102,7 @@ export function renderStockView(container, state, handlers) {
     <section class="card">
       <search>
         <div class="filter-bar">
-          <div class="filter-group" style="flex:2;">
+          <div class="filter-group filter-group--wide">
             <label for="stock-search">Rechercher un produit</label>
             <input
               id="stock-search"
@@ -126,9 +126,9 @@ export function renderStockView(container, state, handlers) {
                 .join('')}
             </select>
           </div>
-          <div class="filter-group" style="flex:0 0 auto;min-width:auto;">
-            <label style="display:flex;align-items:center;gap:0.5rem;min-height:48px;cursor:pointer;color:var(--text);">
-              <input type="checkbox" id="stock-only-alerts" ${stockFilters.onlyAlerts ? 'checked' : ''} style="width:20px;height:20px;min-height:auto;accent-color:var(--danger);" />
+          <div class="filter-group filter-group--auto">
+            <label class="filter-checkbox-label">
+              <input type="checkbox" id="stock-only-alerts" ${stockFilters.onlyAlerts ? 'checked' : ''} />
               <span>Alertes uniquement</span>
             </label>
           </div>

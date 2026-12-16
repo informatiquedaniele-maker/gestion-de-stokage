@@ -56,7 +56,7 @@ export function renderHistoryView(container, state, handlers) {
             <label for="hist-end">Au</label>
             <input id="hist-end" type="date" value="${escapeHtml(historyFilters.endDate)}" />
           </div>
-          <div class="filter-group" style="flex:0 0 auto;min-width:auto;">
+          <div class="filter-group filter-group--auto">
             <button type="button" class="btn btn-secondary" id="hist-reset">Réinitialiser</button>
           </div>
         </div>

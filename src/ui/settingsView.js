@@ -47,7 +47,7 @@ export function renderSettingsView(container, state, handlers) {
       <section class="card">
         <h2 class="card-title" style="margin-bottom:0.5rem;">Export & Import des données</h2>
         <p class="card-subtitle" style="margin-bottom:1rem;">Sauvegardez votre inventaire ou importez des produits depuis un fichier JSON ou CSV.</p>
-        <div style="display:flex;flex-wrap:wrap;gap:0.65rem;margin-bottom:1rem;">
+        <div class="settings-actions settings-actions--spaced">
           <button type="button" class="btn btn-secondary" id="export-csv-btn">
             ${ICONS.download}
             <span>Exporter Stock (CSV)</span>
@@ -73,7 +73,7 @@ export function renderSettingsView(container, state, handlers) {
           État : <strong>${isOnline ? 'En ligne (synchronisé)' : 'Hors ligne'}</strong>
           ${pendingCount > 0 ? ` — ${pendingCount} modification(s) en attente` : ''}
         </p>
-        <div style="display:flex;flex-wrap:wrap;gap:0.65rem;">
+        <div class="settings-actions">
           <button type="button" class="btn btn-secondary" id="manual-sync-btn">
             ${ICONS.sync}
             <span>Synchroniser maintenant</span>
