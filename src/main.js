@@ -34,10 +34,16 @@ import {
   importStockData,
 } from './services/sync.js';
 import { ICONS } from './ui/icons.js';
+import {
+  fetchMyAccess,
+  fetchPendingAccessRequests,
+  decideAccessRequest,
+} from './services/access.js';
 import { renderAuthScreen } from './ui/authView.js';
 import { renderDashboardView } from './ui/dashboardView.js';
 import { renderStockView } from './ui/stockView.js';
 import { renderHistoryView } from './ui/historyView.js';
+import { renderAdminView, renderAccessBlockedScreen } from './ui/adminView.js';
 import { renderSettingsView } from './ui/settingsView.js';
 import { renderModalsMarkup, initModals } from './ui/modals.js';
 import { destroyDashboardCharts } from './ui/charts.js';
@@ -48,10 +54,14 @@ const supabase = getSupabaseClient();
 
 const state = {
   user: null,
+  accessStatus: null, // 'en_attente' | 'accepte' | 'refuse' | null
+  isAdmin: false,
+  pendingAccessRequests: [],
+  adminError: null,
   authMode: 'login', // 'login' | 'signup' | 'reset' | 'recovery'
   authError: null,
   authMessage: null,
-  route: 'dashboard', // 'dashboard' | 'stock' | 'history' | 'settings'
+  route: 'dashboard', // 'dashboard' | 'stock' | 'history' | 'admin' | 'settings'
   period: 'month', // 'month' | '3months' | 'year'
   currency: 'EUR',
   products: [],
@@ -146,19 +156,50 @@ function subscribeRealtime() {
     realtimeChannel = null;
   }
 
-  realtimeChannel = supabase
-    .channel(`stock-sync-${state.user.id}`)
-    .on(
+  const channel = supabase.channel(`stock-sync-${state.user.id}`);
+
+  if (state.accessStatus === 'accepte' || state.isAdmin) {
+    channel
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'produits', filter: `user_id=eq.${state.user.id}` },
+        () => syncAndRefresh({ silent: true })
+      )
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'mouvements', filter: `user_id=eq.${state.user.id}` },
+        () => syncAndRefresh({ silent: true })
+      );
+  }
+
+  if (state.isAdmin) {
+    channel.on(
       'postgres_changes',
-      { event: '*', schema: 'public', table: 'produits', filter: `user_id=eq.${state.user.id}` },
-      () => syncAndRefresh({ silent: true })
-    )
-    .on(
+      { event: '*', schema: 'public', table: 'demandes_acces' },
+      () => refreshAdminRequests()
+    );
+  } else {
+    channel.on(
       'postgres_changes',
-      { event: '*', schema: 'public', table: 'mouvements', filter: `user_id=eq.${state.user.id}` },
-      () => syncAndRefresh({ silent: true })
-    )
-    .subscribe();
+      { event: 'UPDATE', schema: 'public', table: 'demandes_acces', filter: `user_id=eq.${state.user.id}` },
+      () => handleSignedIn(state.user)
+    );
+  }
+
+  realtimeChannel = channel.subscribe();
+}
+
+async function refreshAdminRequests() {
+  if (!supabase || !state.isAdmin) return;
+  try {
+    state.adminError = null;
+    state.pendingAccessRequests = await fetchPendingAccessRequests(supabase);
+  } catch (err) {
+    state.adminError = err.message;
+  }
+  if (state.route === 'admin') {
+    renderActiveView();
+  }
 }
 
 function applyOptimisticCache() {
@@ -295,6 +336,25 @@ function renderActiveView() {
         }
       },
     });
+  } else if (state.route === 'admin') {
+    renderAdminView(viewContainer, state, {
+      onDecide: async (targetUserId, decision) => {
+        state.adminError = null;
+        try {
+          await decideAccessRequest(supabase, targetUserId, decision);
+          state.pendingAccessRequests = state.pendingAccessRequests.filter(
+            (r) => r.user_id !== targetUserId
+          );
+          showToast(
+            decision === 'accepte' ? 'Utilisateur accepté.' : "Demande d'accès refusée.",
+            'success'
+          );
+        } catch (err) {
+          state.adminError = err.message;
+        }
+        renderActiveView();
+      },
+    });
   } else if (state.route === 'settings') {
     renderSettingsView(viewContainer, state, {
       onChangeCurrency: (currency) => handleCurrencyChange(currency),
@@ -395,6 +455,18 @@ function renderShellAndView() {
     return;
   }
 
+  if (state.accessStatus !== 'accepte' && !state.isAdmin) {
+    destroyDashboardCharts();
+    modalsApi = null;
+    renderAccessBlockedScreen(rootEl, {
+      statut: state.accessStatus || 'en_attente',
+      email: state.user.email,
+      onRefresh: () => handleSignedIn(state.user),
+      onLogout: () => signOutUser(supabase),
+    });
+    return;
+  }
+
   const alertCount = state.products.filter((p) => isLowStock(p)).length;
   const displayName =
     state.user.user_metadata?.full_name || state.user.email?.split('@')[0] || 'Mon espace';
@@ -428,6 +500,12 @@ function renderShellAndView() {
                   <button type="button" class="nav-btn" data-route="history">
                     ${ICONS.history}
                     <span>Historique</span>
+                  </button>
+                </li>
+                <li id="nav-admin-item" hidden>
+                  <button type="button" class="nav-btn" data-route="admin">
+                    ${ICONS.admin}
+                    <span>Administration</span>
                   </button>
                 </li>
                 <li>
@@ -503,6 +581,10 @@ function renderShellAndView() {
             ${ICONS.history}
             <span>Historique</span>
           </button>
+          <button type="button" class="mobile-bottom-btn" data-route="admin" id="mobile-nav-admin-btn" hidden>
+            ${ICONS.admin}
+            <span>Administration</span>
+          </button>
           <button type="button" class="mobile-bottom-btn" data-route="settings">
             ${ICONS.settings}
             <span>Paramètres</span>
@@ -558,7 +640,12 @@ function renderShellAndView() {
 
     rootEl.querySelectorAll('[data-route]').forEach((btn) => {
       btn.addEventListener('click', () => {
-        state.route = btn.getAttribute('data-route');
+        const nextRoute = btn.getAttribute('data-route');
+        if (nextRoute === 'admin' && !state.isAdmin) return;
+        state.route = nextRoute;
+        if (nextRoute === 'admin') {
+          refreshAdminRequests();
+        }
         renderShellAndView();
       });
     });
@@ -630,6 +717,11 @@ function renderShellAndView() {
     topbarCurrency.value = state.currency;
   }
 
+  const navAdminItem = rootEl.querySelector('#nav-admin-item');
+  const mobileAdminBtn = rootEl.querySelector('#mobile-nav-admin-btn');
+  if (navAdminItem) navAdminItem.hidden = !state.isAdmin;
+  if (mobileAdminBtn) mobileAdminBtn.hidden = !state.isAdmin;
+
   const sidebarInstall = rootEl.querySelector('#sidebar-install-card');
   if (sidebarInstall) sidebarInstall.hidden = !state.canInstall;
 
@@ -685,6 +777,11 @@ async function bootstrap() {
       }
     } else if (event === 'SIGNED_OUT') {
       state.user = null;
+      state.accessStatus = null;
+      state.isAdmin = false;
+      state.pendingAccessRequests = [];
+      state.adminError = null;
+      if (state.route === 'admin') state.route = 'dashboard';
       state.products = [];
       state.movements = [];
       state.authMode = 'login';
@@ -722,6 +819,34 @@ async function handleSignedIn(user) {
   const prefs = loadPrefs(user.id);
   state.currency = user.user_metadata?.currency || prefs.currency || 'EUR';
 
+  try {
+    const access = await fetchMyAccess(supabase, user);
+    state.accessStatus = access.statut;
+    state.isAdmin = access.isAdmin;
+    savePrefs(user.id, {
+      ...prefs,
+      currency: state.currency,
+      accessStatus: access.statut,
+      isAdmin: access.isAdmin,
+    });
+  } catch (err) {
+    if (isOfflineError(err) && prefs.accessStatus === 'accepte') {
+      state.accessStatus = 'accepte';
+      state.isAdmin = Boolean(prefs.isAdmin);
+    } else {
+      state.accessStatus = 'en_attente';
+      state.isAdmin = false;
+    }
+  }
+
+  if (state.accessStatus !== 'accepte' && !state.isAdmin) {
+    state.products = [];
+    state.movements = [];
+    renderShellAndView();
+    subscribeRealtime();
+    return;
+  }
+
   // Affichage immédiat du cache hors ligne pendant la synchronisation
   const cached = loadCachedData(user.id);
   state.products = computeStockProducts(cached.products, cached.movements);
@@ -730,6 +855,9 @@ async function handleSignedIn(user) {
 
   renderShellAndView();
   subscribeRealtime();
+  if (state.isAdmin) {
+    refreshAdminRequests();
+  }
   await syncAndRefresh({ silent: true });
 }
 

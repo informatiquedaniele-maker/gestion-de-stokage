@@ -7,6 +7,255 @@
 CREATE EXTENSION IF NOT EXISTS pgcrypto;
 
 -- ----------------------------------------------------------------------------
+-- 0. ADMINISTRATION & VALIDATION DES ACCÈS UTILISATEURS
+-- ----------------------------------------------------------------------------
+CREATE TABLE IF NOT EXISTS public.demandes_acces (
+  user_id uuid PRIMARY KEY REFERENCES auth.users(id) ON DELETE CASCADE,
+  email text NOT NULL,
+  role text NOT NULL DEFAULT 'utilisateur' CHECK (role IN ('administrateur', 'utilisateur')),
+  statut text NOT NULL DEFAULT 'en_attente' CHECK (statut IN ('en_attente', 'accepte', 'refuse')),
+  date_demande timestamptz NOT NULL DEFAULT now(),
+  date_decision timestamptz
+);
+
+CREATE INDEX IF NOT EXISTS idx_demandes_acces_statut ON public.demandes_acces(statut, date_demande DESC);
+
+-- Liste des administrateurs autorisés côté base de données
+CREATE OR REPLACE FUNCTION public.is_admin_email(p_email text)
+RETURNS boolean
+LANGUAGE sql
+IMMUTABLE
+AS $$
+  SELECT lower(trim(coalesce(p_email, ''))) IN (
+    'Bambalineservice2020@gmail.com',
+    'informatiquedaniele@gmail.com'
+  );
+$$;
+
+-- Vérification serveur du rôle administrateur
+CREATE OR REPLACE FUNCTION public.is_admin()
+RETURNS boolean
+LANGUAGE sql
+STABLE
+SECURITY DEFINER
+SET search_path = public
+AS $$
+  SELECT auth.uid() IS NOT NULL AND (
+    public.is_admin_email(auth.jwt() ->> 'email')
+    OR EXISTS (
+      SELECT 1
+      FROM public.demandes_acces da
+      WHERE da.user_id = auth.uid()
+        AND da.role = 'administrateur'
+        AND da.statut = 'accepte'
+    )
+  );
+$$;
+
+-- Vérification serveur que l'utilisateur courant est autorisé à utiliser l'application
+CREATE OR REPLACE FUNCTION public.has_valid_access()
+RETURNS boolean
+LANGUAGE sql
+STABLE
+SECURITY DEFINER
+SET search_path = public
+AS $$
+  SELECT auth.uid() IS NOT NULL AND (
+    public.is_admin()
+    OR EXISTS (
+      SELECT 1
+      FROM public.demandes_acces da
+      WHERE da.user_id = auth.uid()
+        AND da.statut = 'accepte'
+    )
+  );
+$$;
+
+-- Rétrocompatibilité : tous les utilisateurs déjà existants conservent leur accès normal
+INSERT INTO public.demandes_acces (user_id, email, role, statut, date_demande, date_decision)
+SELECT
+  u.id,
+  coalesce(u.email, ''),
+  CASE WHEN public.is_admin_email(u.email) THEN 'administrateur' ELSE 'utilisateur' END,
+  'accepte',
+  coalesce(u.created_at, now()),
+  now()
+FROM auth.users u
+ON CONFLICT (user_id) DO UPDATE
+SET
+  email = EXCLUDED.email,
+  role = CASE
+    WHEN public.is_admin_email(EXCLUDED.email) THEN 'administrateur'
+    ELSE public.demandes_acces.role
+  END,
+  statut = CASE
+    WHEN public.is_admin_email(EXCLUDED.email) THEN 'accepte'
+    ELSE public.demandes_acces.statut
+  END;
+
+-- Trigger automatique pour chaque nouvel utilisateur inscrit
+CREATE OR REPLACE FUNCTION public.handle_new_user_access()
+RETURNS trigger
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+DECLARE
+  v_is_admin boolean;
+BEGIN
+  v_is_admin := public.is_admin_email(NEW.email);
+
+  INSERT INTO public.demandes_acces (user_id, email, role, statut, date_demande, date_decision)
+  VALUES (
+    NEW.id,
+    coalesce(NEW.email, ''),
+    CASE WHEN v_is_admin THEN 'administrateur' ELSE 'utilisateur' END,
+    CASE WHEN v_is_admin THEN 'accepte' ELSE 'en_attente' END,
+    now(),
+    CASE WHEN v_is_admin THEN now() ELSE NULL END
+  )
+  ON CONFLICT (user_id) DO NOTHING;
+
+  RETURN NEW;
+END;
+$$;
+
+DROP TRIGGER IF EXISTS on_auth_user_created_access ON auth.users;
+CREATE TRIGGER on_auth_user_created_access
+  AFTER INSERT ON auth.users
+  FOR EACH ROW
+  EXECUTE FUNCTION public.handle_new_user_access();
+
+-- RLS sur demandes_acces
+ALTER TABLE public.demandes_acces ENABLE ROW LEVEL SECURITY;
+
+DROP POLICY IF EXISTS "demandes_acces_select" ON public.demandes_acces;
+CREATE POLICY "demandes_acces_select"
+  ON public.demandes_acces FOR SELECT
+  USING (auth.uid() = user_id OR public.is_admin());
+
+DROP POLICY IF EXISTS "demandes_acces_insert_own" ON public.demandes_acces;
+CREATE POLICY "demandes_acces_insert_own"
+  ON public.demandes_acces FOR INSERT
+  WITH CHECK (
+    auth.uid() = user_id
+    AND (
+      (public.is_admin_email(auth.jwt() ->> 'email') AND role = 'administrateur' AND statut = 'accepte')
+      OR (NOT public.is_admin_email(auth.jwt() ->> 'email') AND role = 'utilisateur' AND statut = 'en_attente')
+    )
+  );
+
+DROP POLICY IF EXISTS "demandes_acces_update_admin" ON public.demandes_acces;
+CREATE POLICY "demandes_acces_update_admin"
+  ON public.demandes_acces FOR UPDATE
+  USING (public.is_admin())
+  WITH CHECK (public.is_admin());
+
+DROP POLICY IF EXISTS "demandes_acces_delete_admin" ON public.demandes_acces;
+CREATE POLICY "demandes_acces_delete_admin"
+  ON public.demandes_acces FOR DELETE
+  USING (public.is_admin());
+
+-- RPC : retourne (et crée si absente) la fiche d'accès de l'utilisateur connecté
+CREATE OR REPLACE FUNCTION public.verifier_mon_acces()
+RETURNS public.demandes_acces
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+DECLARE
+  v_uid uuid := auth.uid();
+  v_email text := coalesce(auth.jwt() ->> 'email', '');
+  v_is_admin boolean;
+  v_row public.demandes_acces;
+BEGIN
+  IF v_uid IS NULL THEN
+    RAISE EXCEPTION 'Authentification requise.';
+  END IF;
+
+  v_is_admin := public.is_admin_email(v_email);
+
+  SELECT * INTO v_row FROM public.demandes_acces WHERE user_id = v_uid;
+
+  IF NOT FOUND THEN
+    INSERT INTO public.demandes_acces (user_id, email, role, statut, date_demande, date_decision)
+    VALUES (
+      v_uid,
+      v_email,
+      CASE WHEN v_is_admin THEN 'administrateur' ELSE 'utilisateur' END,
+      CASE WHEN v_is_admin THEN 'accepte' ELSE 'en_attente' END,
+      now(),
+      CASE WHEN v_is_admin THEN now() ELSE NULL END
+    )
+    RETURNING * INTO v_row;
+  ELSIF v_is_admin AND (v_row.role <> 'administrateur' OR v_row.statut <> 'accepte') THEN
+    UPDATE public.demandes_acces
+    SET role = 'administrateur', statut = 'accepte', date_decision = coalesce(date_decision, now())
+    WHERE user_id = v_uid
+    RETURNING * INTO v_row;
+  END IF;
+
+  RETURN v_row;
+END;
+$$;
+
+-- RPC administrateur : lister les demandes d'accès
+CREATE OR REPLACE FUNCTION public.lister_demandes_acces()
+RETURNS SETOF public.demandes_acces
+LANGUAGE plpgsql
+STABLE
+SECURITY DEFINER
+SET search_path = public
+AS $$
+BEGIN
+  IF NOT public.is_admin() THEN
+    RAISE EXCEPTION 'Accès refusé : droits administrateur requis.';
+  END IF;
+
+  RETURN QUERY
+  SELECT *
+  FROM public.demandes_acces
+  ORDER BY date_demande DESC;
+END;
+$$;
+
+-- RPC administrateur : accepter ou refuser un utilisateur
+CREATE OR REPLACE FUNCTION public.decider_demande_acces(p_user_id uuid, p_statut text)
+RETURNS public.demandes_acces
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+DECLARE
+  v_row public.demandes_acces;
+BEGIN
+  IF NOT public.is_admin() THEN
+    RAISE EXCEPTION 'Accès refusé : droits administrateur requis.';
+  END IF;
+
+  IF p_statut NOT IN ('accepte', 'refuse') THEN
+    RAISE EXCEPTION 'Statut invalide : %', p_statut;
+  END IF;
+
+  SELECT * INTO v_row FROM public.demandes_acces WHERE user_id = p_user_id;
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'Demande introuvable.';
+  END IF;
+
+  IF public.is_admin_email(v_row.email) AND p_statut = 'refuse' THEN
+    RAISE EXCEPTION 'Impossible de refuser un compte administrateur.';
+  END IF;
+
+  UPDATE public.demandes_acces
+  SET statut = p_statut, date_decision = now()
+  WHERE user_id = p_user_id
+  RETURNING * INTO v_row;
+
+  RETURN v_row;
+END;
+$$;
+
+-- ----------------------------------------------------------------------------
 -- 1. TABLE : produits
 -- ----------------------------------------------------------------------------
 CREATE TABLE IF NOT EXISTS public.produits (
@@ -51,35 +300,36 @@ ALTER TABLE public.mouvements ENABLE ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS "produits_select_own" ON public.produits;
 CREATE POLICY "produits_select_own"
   ON public.produits FOR SELECT
-  USING (auth.uid() = user_id);
+  USING (auth.uid() = user_id AND public.has_valid_access());
 
 DROP POLICY IF EXISTS "produits_insert_own" ON public.produits;
 CREATE POLICY "produits_insert_own"
   ON public.produits FOR INSERT
-  WITH CHECK (auth.uid() = user_id);
+  WITH CHECK (auth.uid() = user_id AND public.has_valid_access());
 
 DROP POLICY IF EXISTS "produits_update_own" ON public.produits;
 CREATE POLICY "produits_update_own"
   ON public.produits FOR UPDATE
-  USING (auth.uid() = user_id)
-  WITH CHECK (auth.uid() = user_id);
+  USING (auth.uid() = user_id AND public.has_valid_access())
+  WITH CHECK (auth.uid() = user_id AND public.has_valid_access());
 
 DROP POLICY IF EXISTS "produits_delete_own" ON public.produits;
 CREATE POLICY "produits_delete_own"
   ON public.produits FOR DELETE
-  USING (auth.uid() = user_id);
+  USING (auth.uid() = user_id AND public.has_valid_access());
 
 -- Politiques pour la table mouvements
 DROP POLICY IF EXISTS "mouvements_select_own" ON public.mouvements;
 CREATE POLICY "mouvements_select_own"
   ON public.mouvements FOR SELECT
-  USING (auth.uid() = user_id);
+  USING (auth.uid() = user_id AND public.has_valid_access());
 
 DROP POLICY IF EXISTS "mouvements_insert_own" ON public.mouvements;
 CREATE POLICY "mouvements_insert_own"
   ON public.mouvements FOR INSERT
   WITH CHECK (
     auth.uid() = user_id
+    AND public.has_valid_access()
     AND EXISTS (
       SELECT 1 FROM public.produits p
       WHERE p.id = produit_id AND p.user_id = auth.uid()
@@ -89,9 +339,10 @@ CREATE POLICY "mouvements_insert_own"
 DROP POLICY IF EXISTS "mouvements_update_own" ON public.mouvements;
 CREATE POLICY "mouvements_update_own"
   ON public.mouvements FOR UPDATE
-  USING (auth.uid() = user_id)
+  USING (auth.uid() = user_id AND public.has_valid_access())
   WITH CHECK (
     auth.uid() = user_id
+    AND public.has_valid_access()
     AND EXISTS (
       SELECT 1 FROM public.produits p
       WHERE p.id = produit_id AND p.user_id = auth.uid()
@@ -101,7 +352,7 @@ CREATE POLICY "mouvements_update_own"
 DROP POLICY IF EXISTS "mouvements_delete_own" ON public.mouvements;
 CREATE POLICY "mouvements_delete_own"
   ON public.mouvements FOR DELETE
-  USING (auth.uid() = user_id);
+  USING (auth.uid() = user_id AND public.has_valid_access());
 
 -- ----------------------------------------------------------------------------
 -- 4. VUE & FONCTION : Calcul de la quantité restante par produit
@@ -193,5 +444,12 @@ BEGIN
     WHERE pubname = 'supabase_realtime' AND schemaname = 'public' AND tablename = 'mouvements'
   ) THEN
     ALTER PUBLICATION supabase_realtime ADD TABLE public.mouvements;
+  END IF;
+
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_publication_tables
+    WHERE pubname = 'supabase_realtime' AND schemaname = 'public' AND tablename = 'demandes_acces'
+  ) THEN
+    ALTER PUBLICATION supabase_realtime ADD TABLE public.demandes_acces;
   END IF;
 END $$;
