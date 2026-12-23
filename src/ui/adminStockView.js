@@ -1,5 +1,5 @@
 import { ICONS } from './icons.js';
-import { escapeHtml, formatCurrency, formatNumber } from '../lib/format.js';
+import { escapeHtml, formatCurrency, formatDateTime, formatNumber } from '../lib/format.js';
 import { filterStockProducts } from '../services/dashboard.js';
 import { isLowStock } from '../services/products.js';
 
@@ -101,6 +101,8 @@ export function renderAdminStockView(container, state, handlers) {
 
   const canEdit = activeShare.niveau === 'lecture_modification';
   const products = state.adminStockProducts || [];
+  const movements = state.adminStockMovements || [];
+  const productMap = new Map(products.map((p) => [p.id, p]));
   const currency = state.currency;
   const filters = state.adminStockFilters || { search: '', category: 'all', onlyAlerts: false };
   const categories = Array.from(new Set(products.map((p) => p.categorie).filter(Boolean))).sort();
@@ -190,6 +192,72 @@ export function renderAdminStockView(container, state, handlers) {
         ${renderSharedStockTableMarkup(filtered, products.length, currency, canEdit)}
       </div>
     </section>
+
+    <section class="card" style="margin-top:1.25rem;" aria-labelledby="admin-stock-movements-title">
+      <div class="card-header">
+        <div>
+          <h2 id="admin-stock-movements-title" class="card-title">Mouvements du stock de l'administrateur</h2>
+          <p class="card-subtitle">${movements.length} mouvement(s) enregistré(s)</p>
+        </div>
+      </div>
+      ${
+        movements.length === 0
+          ? `<div class="empty-state">
+              <p>Aucun mouvement enregistré sur ce stock.</p>
+            </div>`
+          : `<div tabindex="0" role="region" aria-label="Mouvements du stock de l'administrateur" class="table-wrapper responsive-table">
+              <table>
+                <thead>
+                  <tr>
+                    <th>Date</th>
+                    <th>Produit</th>
+                    <th>Type</th>
+                    <th>Quantité</th>
+                    <th>Prix unitaire</th>
+                    <th>Montant</th>
+                    <th>Note</th>
+                    ${canEdit ? '<th>Actions</th>' : ''}
+                  </tr>
+                </thead>
+                <tbody>
+                  ${movements
+                    .map((m) => {
+                      const prod = productMap.get(m.produit_id);
+                      const nom = m.produits?.nom || prod?.nom || 'Produit supprimé';
+                      const unite = m.produits?.unite || prod?.unite || '';
+                      const isEntry = m.type === 'entree';
+                      const total = (Number(m.quantite) || 0) * (Number(m.prix_unitaire) || 0);
+                      return `
+                        <tr>
+                          <th>${escapeHtml(formatDateTime(m.date_mouvement))}</th>
+                          <td data-label="Produit"><strong>${escapeHtml(nom)}</strong></td>
+                          <td data-label="Type">
+                            <span class="badge ${isEntry ? 'badge-success' : 'badge-danger'}">
+                              ${isEntry ? 'Entrée' : 'Sortie'}
+                            </span>
+                          </td>
+                          <td data-label="Quantité">${isEntry ? '+' : '-'}${formatNumber(m.quantite)} ${escapeHtml(unite)}</td>
+                          <td data-label="Prix unitaire">${escapeHtml(formatCurrency(m.prix_unitaire, currency))}</td>
+                          <td data-label="Montant"><strong>${escapeHtml(formatCurrency(total, currency))}</strong></td>
+                          <td data-label="Note">${escapeHtml(m.note || '—')}</td>
+                          ${
+                            canEdit
+                              ? `<td data-label="Actions">
+                                  <button type="button" class="btn btn-danger-soft btn-sm" data-delete-shared-movement="${escapeHtml(m.id)}" aria-label="Supprimer ce mouvement">
+                                    ${ICONS.trash}
+                                  </button>
+                                </td>`
+                              : ''
+                          }
+                        </tr>
+                      `;
+                    })
+                    .join('')}
+                </tbody>
+              </table>
+            </div>`
+      }
+    </section>
   `;
 
   const tableZone = container.querySelector('#admin-stock-table-zone');
@@ -262,6 +330,11 @@ export function renderAdminStockView(container, state, handlers) {
     });
     container.querySelectorAll('.page-header [data-open-movement-modal]').forEach((btn) => {
       btn.addEventListener('click', () => handlers.onOpenMovementModal());
+    });
+    container.querySelectorAll('[data-delete-shared-movement]').forEach((btn) => {
+      btn.addEventListener('click', () =>
+        handlers.onDeleteMovement?.(btn.getAttribute('data-delete-shared-movement'))
+      );
     });
   }
 

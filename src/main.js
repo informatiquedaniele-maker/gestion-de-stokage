@@ -497,6 +497,21 @@ function renderActiveView() {
           showToast(err.message, 'error');
         }
       },
+      onDeleteMovement: async (movementId) => {
+        if (!activeShare || activeShare.niveau !== 'lecture_modification') return;
+        const ok = await modalsApi.openConfirmDialog(
+          "Supprimer ce mouvement du stock de l'administrateur ?"
+        );
+        if (!ok) return;
+        try {
+          await deleteMovement(supabase, activeShare.admin_id, movementId);
+          await refreshActiveSharedStockData();
+          renderShellAndView();
+          showToast('Mouvement supprimé.', 'success');
+        } catch (err) {
+          showToast(err.message, 'error');
+        }
+      },
     });
   } else if (state.route === 'admin') {
     renderAdminView(viewContainer, state, {

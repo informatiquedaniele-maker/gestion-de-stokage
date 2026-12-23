@@ -232,6 +232,17 @@ describe('Administration, gestion des utilisateurs & stock partagé', () => {
           { admin_id: 'admin-1', admin_email: 'informatiquedaniele@gmail.com', niveau: 'lecture_seule' },
         ],
         adminStockProducts: sharedProducts,
+        adminStockMovements: [
+          {
+            id: 'm1',
+            produit_id: 'p1',
+            type: 'entree',
+            quantite: 10,
+            prix_unitaire: 20,
+            date_mouvement: '2026-12-23T10:00:00Z',
+            note: 'Livraison',
+          },
+        ],
         adminStockFilters: { search: '', category: 'all', onlyAlerts: false },
       },
       {}
@@ -240,10 +251,12 @@ describe('Administration, gestion des utilisateurs & stock partagé', () => {
     expect(root.textContent).toContain("Stock de l'administrateur");
     expect(root.textContent).toContain('Lecture seule');
     expect(root.textContent).toContain('Carton A4');
+    expect(root.textContent).toContain('Livraison');
     expect(root.querySelector('[data-open-product-modal]')).toBeNull();
     expect(root.querySelector('[data-open-movement-modal]')).toBeNull();
     expect(root.querySelector('[data-edit-product]')).toBeNull();
     expect(root.querySelector('[data-delete-product]')).toBeNull();
+    expect(root.querySelector('[data-delete-shared-movement]')).toBeNull();
 
     renderAdminStockView(
       root,
@@ -254,12 +267,24 @@ describe('Administration, gestion des utilisateurs & stock partagé', () => {
           { admin_id: 'admin-1', admin_email: 'informatiquedaniele@gmail.com', niveau: 'lecture_modification' },
         ],
         adminStockProducts: sharedProducts,
+        adminStockMovements: [
+          {
+            id: 'm1',
+            produit_id: 'p1',
+            type: 'entree',
+            quantite: 10,
+            prix_unitaire: 20,
+            date_mouvement: '2026-12-23T10:00:00Z',
+            note: 'Livraison',
+          },
+        ],
         adminStockFilters: { search: '', category: 'all', onlyAlerts: false },
       },
       {
         onOpenProductModal: vi.fn(),
         onOpenMovementModal: vi.fn(),
         onDeleteProduct: vi.fn(),
+        onDeleteMovement: vi.fn(),
       }
     );
 
@@ -268,6 +293,7 @@ describe('Administration, gestion des utilisateurs & stock partagé', () => {
     expect(root.querySelector('[data-open-movement-modal]')).not.toBeNull();
     expect(root.querySelector('[data-edit-product="p1"]')).not.toBeNull();
     expect(root.querySelector('[data-delete-product="p1"]')).not.toBeNull();
+    expect(root.querySelector('[data-delete-shared-movement="m1"]')).not.toBeNull();
   });
 
   it('affiche le message d’attente et vérifie la séparation des stocks dans main.js', () => {
