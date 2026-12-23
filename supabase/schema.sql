@@ -126,6 +126,81 @@ CREATE TRIGGER on_auth_user_created_access
   FOR EACH ROW
   EXECUTE FUNCTION public.handle_new_user_access();
 
+-- Table de partage du stock administrateur vers les utilisateurs acceptés
+CREATE TABLE IF NOT EXISTS public.acces_stock_partage (
+  id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  admin_id uuid NOT NULL REFERENCES auth.users(id) ON DELETE CASCADE,
+  user_id uuid NOT NULL REFERENCES auth.users(id) ON DELETE CASCADE,
+  niveau text NOT NULL DEFAULT 'aucun' CHECK (niveau IN ('aucun', 'lecture_seule', 'lecture_modification')),
+  date_creation timestamptz NOT NULL DEFAULT now(),
+  date_modification timestamptz NOT NULL DEFAULT now(),
+  CONSTRAINT uq_acces_stock_partage UNIQUE (admin_id, user_id),
+  CONSTRAINT chk_acces_stock_partage_distinct CHECK (admin_id <> user_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_acces_stock_partage_user ON public.acces_stock_partage(user_id, niveau);
+CREATE INDEX IF NOT EXISTS idx_acces_stock_partage_admin ON public.acces_stock_partage(admin_id, user_id);
+
+CREATE OR REPLACE FUNCTION public.can_read_shared_stock(p_owner_id uuid)
+RETURNS boolean
+LANGUAGE sql
+STABLE
+SECURITY DEFINER
+SET search_path = public
+AS $$
+  SELECT public.has_valid_access()
+    AND EXISTS (
+      SELECT 1
+      FROM public.acces_stock_partage asp
+      WHERE asp.admin_id = p_owner_id
+        AND asp.user_id = auth.uid()
+        AND asp.niveau IN ('lecture_seule', 'lecture_modification')
+    );
+$$;
+
+CREATE OR REPLACE FUNCTION public.can_edit_shared_stock(p_owner_id uuid)
+RETURNS boolean
+LANGUAGE sql
+STABLE
+SECURITY DEFINER
+SET search_path = public
+AS $$
+  SELECT public.has_valid_access()
+    AND EXISTS (
+      SELECT 1
+      FROM public.acces_stock_partage asp
+      WHERE asp.admin_id = p_owner_id
+        AND asp.user_id = auth.uid()
+        AND asp.niveau = 'lecture_modification'
+    );
+$$;
+
+ALTER TABLE public.acces_stock_partage ENABLE ROW LEVEL SECURITY;
+
+DROP POLICY IF EXISTS "acces_stock_partage_select" ON public.acces_stock_partage;
+CREATE POLICY "acces_stock_partage_select"
+  ON public.acces_stock_partage FOR SELECT
+  USING (auth.uid() = admin_id OR auth.uid() = user_id);
+
+DROP POLICY IF EXISTS "acces_stock_partage_insert_admin" ON public.acces_stock_partage;
+CREATE POLICY "acces_stock_partage_insert_admin"
+  ON public.acces_stock_partage FOR INSERT
+  WITH CHECK (
+    public.is_admin()
+    AND auth.uid() = admin_id
+    AND admin_id <> user_id
+  );
+
+DROP POLICY IF EXISTS "acces_stock_partage_update_admin" ON public.acces_stock_partage;
+CREATE POLICY "acces_stock_partage_update_admin"
+  ON public.acces_stock_partage FOR UPDATE
+  USING (public.is_admin() AND auth.uid() = admin_id)
+  WITH CHECK (
+    public.is_admin()
+    AND auth.uid() = admin_id
+    AND admin_id <> user_id
+  );
+
 -- RLS sur demandes_acces
 ALTER TABLE public.demandes_acces ENABLE ROW LEVEL SECURITY;
 
@@ -148,8 +223,18 @@ CREATE POLICY "demandes_acces_insert_own"
 DROP POLICY IF EXISTS "demandes_acces_update_admin" ON public.demandes_acces;
 CREATE POLICY "demandes_acces_update_admin"
   ON public.demandes_acces FOR UPDATE
-  USING (public.is_admin())
-  WITH CHECK (public.is_admin());
+  USING (
+    public.is_admin()
+    AND user_id <> auth.uid()
+    AND role <> 'administrateur'
+    AND NOT public.is_admin_email(email)
+  )
+  WITH CHECK (
+    public.is_admin()
+    AND user_id <> auth.uid()
+    AND role <> 'administrateur'
+    AND NOT public.is_admin_email(email)
+  );
 
 DROP POLICY IF EXISTS "demandes_acces_delete_admin" ON public.demandes_acces;
 CREATE POLICY "demandes_acces_delete_admin"
@@ -242,8 +327,12 @@ BEGIN
     RAISE EXCEPTION 'Demande introuvable.';
   END IF;
 
-  IF public.is_admin_email(v_row.email) AND p_statut = 'refuse' THEN
-    RAISE EXCEPTION 'Impossible de refuser un compte administrateur.';
+  IF p_statut = 'refuse' AND (
+    v_row.user_id = auth.uid()
+    OR v_row.role = 'administrateur'
+    OR public.is_admin_email(v_row.email)
+  ) THEN
+    RAISE EXCEPTION 'Impossible de retirer l''accès à un administrateur ou à vous-même.';
   END IF;
 
   UPDATE public.demandes_acces
@@ -252,6 +341,119 @@ BEGIN
   RETURNING * INTO v_row;
 
   RETURN v_row;
+END;
+$$;
+
+-- RPC administrateur : lister tous les utilisateurs et leur accès au stock partagé
+CREATE OR REPLACE FUNCTION public.lister_utilisateurs_admin()
+RETURNS TABLE (
+  user_id uuid,
+  email text,
+  role text,
+  statut text,
+  date_inscription timestamptz,
+  date_demande timestamptz,
+  date_decision timestamptz,
+  niveau_acces_stock text
+)
+LANGUAGE plpgsql
+STABLE
+SECURITY DEFINER
+SET search_path = public
+AS $$
+BEGIN
+  IF NOT public.is_admin() THEN
+    RAISE EXCEPTION 'Accès refusé : droits administrateur requis.';
+  END IF;
+
+  RETURN QUERY
+  SELECT
+    da.user_id,
+    da.email,
+    da.role,
+    da.statut,
+    coalesce(u.created_at, da.date_demande) AS date_inscription,
+    da.date_demande,
+    da.date_decision,
+    coalesce(asp.niveau, 'aucun') AS niveau_acces_stock
+  FROM public.demandes_acces da
+  LEFT JOIN auth.users u ON u.id = da.user_id
+  LEFT JOIN public.acces_stock_partage asp
+    ON asp.admin_id = auth.uid()
+    AND asp.user_id = da.user_id
+  ORDER BY coalesce(u.created_at, da.date_demande) DESC;
+END;
+$$;
+
+-- RPC administrateur : définir le niveau de partage de son stock pour un utilisateur accepté
+CREATE OR REPLACE FUNCTION public.definir_acces_stock_partage(p_user_id uuid, p_niveau text)
+RETURNS public.acces_stock_partage
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+DECLARE
+  v_target public.demandes_acces;
+  v_row public.acces_stock_partage;
+BEGIN
+  IF NOT public.is_admin() THEN
+    RAISE EXCEPTION 'Accès refusé : droits administrateur requis.';
+  END IF;
+
+  IF p_niveau NOT IN ('aucun', 'lecture_seule', 'lecture_modification') THEN
+    RAISE EXCEPTION 'Niveau d''accès invalide : %', p_niveau;
+  END IF;
+
+  IF p_user_id = auth.uid() THEN
+    RAISE EXCEPTION 'Action non autorisée sur votre propre compte.';
+  END IF;
+
+  SELECT * INTO v_target FROM public.demandes_acces WHERE user_id = p_user_id;
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'Utilisateur introuvable.';
+  END IF;
+
+  IF p_niveau <> 'aucun' AND v_target.statut <> 'accepte' THEN
+    RAISE EXCEPTION 'Seul un utilisateur accepté peut accéder au stock partagé.';
+  END IF;
+
+  INSERT INTO public.acces_stock_partage (admin_id, user_id, niveau, date_creation, date_modification)
+  VALUES (auth.uid(), p_user_id, p_niveau, now(), now())
+  ON CONFLICT (admin_id, user_id) DO UPDATE
+  SET niveau = EXCLUDED.niveau, date_modification = now()
+  RETURNING * INTO v_row;
+
+  RETURN v_row;
+END;
+$$;
+
+-- RPC utilisateur : consulter la liste des stocks administrateur partagés avec lui
+CREATE OR REPLACE FUNCTION public.mes_acces_stocks_partages()
+RETURNS TABLE (
+  admin_id uuid,
+  admin_email text,
+  niveau text
+)
+LANGUAGE plpgsql
+STABLE
+SECURITY DEFINER
+SET search_path = public
+AS $$
+BEGIN
+  IF NOT public.has_valid_access() THEN
+    RETURN;
+  END IF;
+
+  RETURN QUERY
+  SELECT
+    asp.admin_id,
+    coalesce(da.email, 'Administrateur') AS admin_email,
+    asp.niveau
+  FROM public.acces_stock_partage asp
+  LEFT JOIN public.demandes_acces da ON da.user_id = asp.admin_id
+  WHERE asp.user_id = auth.uid()
+    AND asp.niveau IN ('lecture_seule', 'lecture_modification')
+  ORDER BY asp.date_creation ASC;
 END;
 $$;
 
@@ -300,59 +502,83 @@ ALTER TABLE public.mouvements ENABLE ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS "produits_select_own" ON public.produits;
 CREATE POLICY "produits_select_own"
   ON public.produits FOR SELECT
-  USING (auth.uid() = user_id AND public.has_valid_access());
+  USING (
+    public.has_valid_access()
+    AND (auth.uid() = user_id OR public.can_read_shared_stock(user_id))
+  );
 
 DROP POLICY IF EXISTS "produits_insert_own" ON public.produits;
 CREATE POLICY "produits_insert_own"
   ON public.produits FOR INSERT
-  WITH CHECK (auth.uid() = user_id AND public.has_valid_access());
+  WITH CHECK (
+    public.has_valid_access()
+    AND (auth.uid() = user_id OR public.can_edit_shared_stock(user_id))
+  );
 
 DROP POLICY IF EXISTS "produits_update_own" ON public.produits;
 CREATE POLICY "produits_update_own"
   ON public.produits FOR UPDATE
-  USING (auth.uid() = user_id AND public.has_valid_access())
-  WITH CHECK (auth.uid() = user_id AND public.has_valid_access());
+  USING (
+    public.has_valid_access()
+    AND (auth.uid() = user_id OR public.can_edit_shared_stock(user_id))
+  )
+  WITH CHECK (
+    public.has_valid_access()
+    AND (auth.uid() = user_id OR public.can_edit_shared_stock(user_id))
+  );
 
 DROP POLICY IF EXISTS "produits_delete_own" ON public.produits;
 CREATE POLICY "produits_delete_own"
   ON public.produits FOR DELETE
-  USING (auth.uid() = user_id AND public.has_valid_access());
+  USING (
+    public.has_valid_access()
+    AND (auth.uid() = user_id OR public.can_edit_shared_stock(user_id))
+  );
 
 -- Politiques pour la table mouvements
 DROP POLICY IF EXISTS "mouvements_select_own" ON public.mouvements;
 CREATE POLICY "mouvements_select_own"
   ON public.mouvements FOR SELECT
-  USING (auth.uid() = user_id AND public.has_valid_access());
+  USING (
+    public.has_valid_access()
+    AND (auth.uid() = user_id OR public.can_read_shared_stock(user_id))
+  );
 
 DROP POLICY IF EXISTS "mouvements_insert_own" ON public.mouvements;
 CREATE POLICY "mouvements_insert_own"
   ON public.mouvements FOR INSERT
   WITH CHECK (
-    auth.uid() = user_id
-    AND public.has_valid_access()
+    public.has_valid_access()
+    AND (auth.uid() = user_id OR public.can_edit_shared_stock(user_id))
     AND EXISTS (
       SELECT 1 FROM public.produits p
-      WHERE p.id = produit_id AND p.user_id = auth.uid()
+      WHERE p.id = produit_id AND p.user_id = mouvements.user_id
     )
   );
 
 DROP POLICY IF EXISTS "mouvements_update_own" ON public.mouvements;
 CREATE POLICY "mouvements_update_own"
   ON public.mouvements FOR UPDATE
-  USING (auth.uid() = user_id AND public.has_valid_access())
+  USING (
+    public.has_valid_access()
+    AND (auth.uid() = user_id OR public.can_edit_shared_stock(user_id))
+  )
   WITH CHECK (
-    auth.uid() = user_id
-    AND public.has_valid_access()
+    public.has_valid_access()
+    AND (auth.uid() = user_id OR public.can_edit_shared_stock(user_id))
     AND EXISTS (
       SELECT 1 FROM public.produits p
-      WHERE p.id = produit_id AND p.user_id = auth.uid()
+      WHERE p.id = produit_id AND p.user_id = mouvements.user_id
     )
   );
 
 DROP POLICY IF EXISTS "mouvements_delete_own" ON public.mouvements;
 CREATE POLICY "mouvements_delete_own"
   ON public.mouvements FOR DELETE
-  USING (auth.uid() = user_id AND public.has_valid_access());
+  USING (
+    public.has_valid_access()
+    AND (auth.uid() = user_id OR public.can_edit_shared_stock(user_id))
+  );
 
 -- ----------------------------------------------------------------------------
 -- 4. VUE & FONCTION : Calcul de la quantité restante par produit
@@ -451,5 +677,12 @@ BEGIN
     WHERE pubname = 'supabase_realtime' AND schemaname = 'public' AND tablename = 'demandes_acces'
   ) THEN
     ALTER PUBLICATION supabase_realtime ADD TABLE public.demandes_acces;
+  END IF;
+
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_publication_tables
+    WHERE pubname = 'supabase_realtime' AND schemaname = 'public' AND tablename = 'acces_stock_partage'
+  ) THEN
+    ALTER PUBLICATION supabase_realtime ADD TABLE public.acces_stock_partage;
   END IF;
 END $$;

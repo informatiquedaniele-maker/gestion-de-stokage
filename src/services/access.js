@@ -82,7 +82,18 @@ export async function fetchPendingAccessRequests(client) {
 }
 
 /**
- * Accepte ou refuse une demande d'accès (vérifié côté serveur via RPC is_admin()).
+ * Liste tous les utilisateurs du site avec leur statut, date d'inscription et accès stock partagé.
+ */
+export async function fetchAllUsersAdmin(client) {
+  const { data, error } = await client.rpc('lister_utilisateurs_admin');
+  if (error) {
+    throw new Error(error.message || 'Accès administrateur requis.');
+  }
+  return data || [];
+}
+
+/**
+ * Accepte ou refuse (ou retire l'accès à) un utilisateur (vérifié côté serveur via RPC is_admin()).
  */
 export async function decideAccessRequest(client, targetUserId, decision) {
   if (decision !== 'accepte' && decision !== 'refuse') {
@@ -96,4 +107,74 @@ export async function decideAccessRequest(client, targetUserId, decision) {
     throw new Error(error.message || 'Impossible de mettre à jour cette demande.');
   }
   return data;
+}
+
+/**
+ * Définit le niveau d'accès au stock de l'administrateur courant pour un utilisateur accepté.
+ */
+export async function setSharedStockAccess(client, targetUserId, niveau) {
+  if (!['aucun', 'lecture_seule', 'lecture_modification'].includes(niveau)) {
+    throw new Error("Niveau d'accès invalide.");
+  }
+  const { data, error } = await client.rpc('definir_acces_stock_partage', {
+    p_user_id: targetUserId,
+    p_niveau: niveau,
+  });
+  if (error) {
+    throw new Error(error.message || "Impossible de modifier l'accès au stock.");
+  }
+  return data;
+}
+
+/**
+ * Récupère les accès partagés accordés à l'utilisateur connecté.
+ */
+export async function fetchMySharedStocks(client) {
+  const { data, error } = await client.rpc('mes_acces_stocks_partages');
+  if (error) {
+    throw new Error(error.message || 'Impossible de vérifier les accès partagés.');
+  }
+  return (data || []).filter(
+    (s) => s.niveau === 'lecture_seule' || s.niveau === 'lecture_modification'
+  );
+}
+
+/**
+ * Charge le stock et les mouvements d'un administrateur spécifique (séparé du stock personnel).
+ */
+export async function fetchSharedAdminStock(client, adminId) {
+  if (!client || !adminId) return { products: [], movements: [] };
+
+  const [stockRes, movRes] = await Promise.all([
+    client
+      .from('stock_produits')
+      .select('*')
+      .eq('user_id', adminId)
+      .order('date_creation', { ascending: false }),
+    client
+      .from('mouvements')
+      .select('*, produits(nom, unite, categorie)')
+      .eq('user_id', adminId)
+      .order('date_mouvement', { ascending: false }),
+  ]);
+
+  if (stockRes.error) throw stockRes.error;
+  if (movRes.error) throw movRes.error;
+
+  return {
+    products: (stockRes.data || []).map((row) => ({
+      ...row,
+      prix_unitaire: Number(row.prix_unitaire) || 0,
+      seuil_alerte: Number(row.seuil_alerte) || 0,
+      total_entrees: Number(row.total_entrees) || 0,
+      total_sorties: Number(row.total_sorties) || 0,
+      quantite_restante: Number(row.quantite_restante) || 0,
+      valeur_stock: Number(row.valeur_stock) || 0,
+    })),
+    movements: (movRes.data || []).map((m) => ({
+      ...m,
+      quantite: Number(m.quantite) || 0,
+      prix_unitaire: Number(m.prix_unitaire) || 0,
+    })),
+  };
 }

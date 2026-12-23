@@ -37,13 +37,18 @@ import { ICONS } from './ui/icons.js';
 import {
   fetchMyAccess,
   fetchPendingAccessRequests,
+  fetchAllUsersAdmin,
   decideAccessRequest,
+  setSharedStockAccess,
+  fetchMySharedStocks,
+  fetchSharedAdminStock,
 } from './services/access.js';
 import { renderAuthScreen } from './ui/authView.js';
 import { renderDashboardView } from './ui/dashboardView.js';
 import { renderStockView } from './ui/stockView.js';
 import { renderHistoryView } from './ui/historyView.js';
 import { renderAdminView, renderAccessBlockedScreen } from './ui/adminView.js';
+import { renderAdminStockView } from './ui/adminStockView.js';
 import { renderSettingsView } from './ui/settingsView.js';
 import { renderModalsMarkup, initModals } from './ui/modals.js';
 import { destroyDashboardCharts } from './ui/charts.js';
@@ -57,11 +62,18 @@ const state = {
   accessStatus: null, // 'en_attente' | 'accepte' | 'refuse' | null
   isAdmin: false,
   pendingAccessRequests: [],
+  allUsers: [],
   adminError: null,
+  sharedStocks: [],
+  selectedSharedAdminId: null,
+  adminStockProducts: [],
+  adminStockMovements: [],
+  adminStockFilters: { search: '', category: 'all', onlyAlerts: false },
+  modalTargetOwnerId: null,
   authMode: 'login', // 'login' | 'signup' | 'reset' | 'recovery'
   authError: null,
   authMessage: null,
-  route: 'dashboard', // 'dashboard' | 'stock' | 'history' | 'admin' | 'settings'
+  route: 'dashboard', // 'dashboard' | 'stock' | 'admin-stock' | 'history' | 'admin' | 'settings'
   period: 'month', // 'month' | '3months' | 'year'
   currency: 'EUR',
   products: [],
@@ -77,6 +89,15 @@ const state = {
 
 let modalsApi = null;
 let realtimeChannel = null;
+let subscribedSharedAdminId = null;
+
+function getActiveSharedStock() {
+  if (!state.sharedStocks.length) return null;
+  return (
+    state.sharedStocks.find((s) => s.admin_id === state.selectedSharedAdminId) ||
+    state.sharedStocks[0]
+  );
+}
 
 function showToast(message, variant = 'info') {
   let container = document.getElementById('toast-container');
@@ -129,13 +150,16 @@ async function syncAndRefresh({ silent = false } = {}) {
       fetchMovements(supabase),
     ]);
 
-    state.products = stockRows;
-    state.movements = movRows;
+    const ownStockRows = stockRows.filter((p) => p.user_id === state.user.id);
+    const ownMovRows = movRows.filter((m) => m.user_id === state.user.id);
+
+    state.products = ownStockRows;
+    state.movements = ownMovRows;
     state.pendingCount = loadSyncQueue(state.user.id).length;
 
     saveCachedData(state.user.id, {
-      products: stockRows,
-      movements: movRows,
+      products: ownStockRows,
+      movements: ownMovRows,
     });
   } catch (err) {
     if (isOfflineError(err)) {
@@ -156,6 +180,9 @@ function subscribeRealtime() {
     realtimeChannel = null;
   }
 
+  const activeShare = getActiveSharedStock();
+  subscribedSharedAdminId = activeShare?.admin_id || null;
+
   const channel = supabase.channel(`stock-sync-${state.user.id}`);
 
   if (state.accessStatus === 'accepte' || state.isAdmin) {
@@ -169,7 +196,26 @@ function subscribeRealtime() {
         'postgres_changes',
         { event: '*', schema: 'public', table: 'mouvements', filter: `user_id=eq.${state.user.id}` },
         () => syncAndRefresh({ silent: true })
+      )
+      .on(
+        'postgres_changes',
+        { event: '*', schema: 'public', table: 'acces_stock_partage', filter: `user_id=eq.${state.user.id}` },
+        () => refreshSharedStocks({ notifyIfRemoved: true })
       );
+
+    if (subscribedSharedAdminId && subscribedSharedAdminId !== state.user.id) {
+      channel
+        .on(
+          'postgres_changes',
+          { event: '*', schema: 'public', table: 'produits', filter: `user_id=eq.${subscribedSharedAdminId}` },
+          () => refreshActiveSharedStockData()
+        )
+        .on(
+          'postgres_changes',
+          { event: '*', schema: 'public', table: 'mouvements', filter: `user_id=eq.${subscribedSharedAdminId}` },
+          () => refreshActiveSharedStockData()
+        );
+    }
   }
 
   if (state.isAdmin) {
@@ -189,11 +235,80 @@ function subscribeRealtime() {
   realtimeChannel = channel.subscribe();
 }
 
+async function refreshActiveSharedStockData() {
+  const activeShare = getActiveSharedStock();
+  if (!supabase || !state.user || !activeShare) {
+    state.adminStockProducts = [];
+    state.adminStockMovements = [];
+    if (state.route === 'admin-stock') renderActiveView();
+    return;
+  }
+
+  try {
+    const res = await fetchSharedAdminStock(supabase, activeShare.admin_id);
+    state.adminStockProducts = res.products;
+    state.adminStockMovements = res.movements;
+  } catch (err) {
+    if (!isOfflineError(err)) {
+      showToast(err.message || "Impossible de charger le stock de l'administrateur.", 'error');
+    }
+  }
+  if (state.route === 'admin-stock') {
+    renderActiveView();
+  }
+}
+
+async function refreshSharedStocks({ notifyIfRemoved = false } = {}) {
+  if (!supabase || !state.user || (state.accessStatus !== 'accepte' && !state.isAdmin)) {
+    state.sharedStocks = [];
+    state.adminStockProducts = [];
+    state.adminStockMovements = [];
+    return;
+  }
+
+  const hadAccessBefore = state.sharedStocks.length > 0;
+  try {
+    const shares = await fetchMySharedStocks(supabase);
+    state.sharedStocks = shares;
+
+    if (!shares.some((s) => s.admin_id === state.selectedSharedAdminId)) {
+      state.selectedSharedAdminId = shares[0]?.admin_id || null;
+    }
+
+    const activeShare = getActiveSharedStock();
+    if (!activeShare) {
+      state.adminStockProducts = [];
+      state.adminStockMovements = [];
+      if (state.route === 'admin-stock') {
+        state.route = 'dashboard';
+      }
+      if (hadAccessBefore && notifyIfRemoved) {
+        showToast("L'administrateur a retiré l'accès à son stock.", 'info');
+      }
+    } else {
+      await refreshActiveSharedStockData();
+    }
+
+    if ((activeShare?.admin_id || null) !== subscribedSharedAdminId) {
+      subscribeRealtime();
+    }
+  } catch {
+    // En cas d'erreur réseau temporaire, on conserve l'état courant
+  }
+
+  renderShellAndView();
+}
+
 async function refreshAdminRequests() {
   if (!supabase || !state.isAdmin) return;
   try {
     state.adminError = null;
-    state.pendingAccessRequests = await fetchPendingAccessRequests(supabase);
+    const [pending, allUsers] = await Promise.all([
+      fetchPendingAccessRequests(supabase),
+      fetchAllUsersAdmin(supabase),
+    ]);
+    state.pendingAccessRequests = pending;
+    state.allUsers = allUsers;
   } catch (err) {
     state.adminError = err.message;
   }
@@ -266,10 +381,12 @@ function renderActiveView() {
       renderShellAndView();
     },
     onOpenProductModal: (productId) => {
+      state.modalTargetOwnerId = state.user.id;
       const product = productId ? state.products.find((p) => p.id === productId) : null;
       modalsApi?.openProductModal(product);
     },
     onOpenMovementModal: (opts) => {
+      state.modalTargetOwnerId = state.user.id;
       const opened = modalsApi?.openMovementModal(opts);
       if (opened === false) {
         showToast("Ajoutez d'abord un produit avant d'enregistrer un mouvement.", 'info');
@@ -336,17 +453,76 @@ function renderActiveView() {
         }
       },
     });
+  } else if (state.route === 'admin-stock') {
+    const activeShare = getActiveSharedStock();
+    renderAdminStockView(viewContainer, state, {
+      onSelectAdmin: async (adminId) => {
+        state.selectedSharedAdminId = adminId;
+        subscribeRealtime();
+        await refreshActiveSharedStockData();
+      },
+      onOpenProductModal: (productId) => {
+        if (!activeShare || activeShare.niveau !== 'lecture_modification') return;
+        state.modalTargetOwnerId = activeShare.admin_id;
+        const product = productId
+          ? state.adminStockProducts.find((p) => p.id === productId)
+          : null;
+        modalsApi?.openProductModal(product);
+      },
+      onOpenMovementModal: (opts) => {
+        if (!activeShare || activeShare.niveau !== 'lecture_modification') return;
+        state.modalTargetOwnerId = activeShare.admin_id;
+        const opened = modalsApi?.openMovementModal(opts);
+        if (opened === false) {
+          showToast("Ajoutez d'abord un produit avant d'enregistrer un mouvement.", 'info');
+        }
+      },
+      onDeleteProduct: async (productId) => {
+        if (!activeShare || activeShare.niveau !== 'lecture_modification') return;
+        const prod = state.adminStockProducts.find((p) => p.id === productId);
+        if (!prod) return;
+        const ok = await modalsApi.openConfirmDialog(
+          `Supprimer définitivement « ${prod.nom} » du stock de l'administrateur ?`
+        );
+        if (!ok) return;
+        try {
+          await deleteProduct(supabase, activeShare.admin_id, productId);
+          state.adminStockProducts = state.adminStockProducts.filter((p) => p.id !== productId);
+          state.adminStockMovements = state.adminStockMovements.filter(
+            (m) => m.produit_id !== productId
+          );
+          renderShellAndView();
+          showToast('Produit supprimé.', 'success');
+        } catch (err) {
+          showToast(err.message, 'error');
+        }
+      },
+    });
   } else if (state.route === 'admin') {
     renderAdminView(viewContainer, state, {
       onDecide: async (targetUserId, decision) => {
         state.adminError = null;
         try {
           await decideAccessRequest(supabase, targetUserId, decision);
-          state.pendingAccessRequests = state.pendingAccessRequests.filter(
-            (r) => r.user_id !== targetUserId
-          );
+          await refreshAdminRequests();
           showToast(
-            decision === 'accepte' ? 'Utilisateur accepté.' : "Demande d'accès refusée.",
+            decision === 'accepte' ? 'Utilisateur accepté.' : "Accès retiré à l'utilisateur.",
+            'success'
+          );
+        } catch (err) {
+          state.adminError = err.message;
+        }
+        renderActiveView();
+      },
+      onChangeShareLevel: async (targetUserId, niveau) => {
+        state.adminError = null;
+        try {
+          await setSharedStockAccess(supabase, targetUserId, niveau);
+          await refreshAdminRequests();
+          showToast(
+            niveau === 'aucun'
+              ? "Accès au stock partagé retiré."
+              : 'Niveau de partage du stock mis à jour.',
             'success'
           );
         } catch (err) {
@@ -496,6 +672,12 @@ function renderShellAndView() {
                     <span>Liste du stock</span>
                   </button>
                 </li>
+                <li id="nav-admin-stock-item" hidden>
+                  <button type="button" class="nav-btn" data-route="admin-stock">
+                    ${ICONS.stock}
+                    <span>Stock de l'administrateur</span>
+                  </button>
+                </li>
                 <li>
                   <button type="button" class="nav-btn" data-route="history">
                     ${ICONS.history}
@@ -577,6 +759,10 @@ function renderShellAndView() {
             ${ICONS.stock}
             <span>Stock</span>
           </button>
+          <button type="button" class="mobile-bottom-btn" data-route="admin-stock" id="mobile-nav-admin-stock-btn" hidden>
+            ${ICONS.stock}
+            <span>Stock admin</span>
+          </button>
           <button type="button" class="mobile-bottom-btn" data-route="history">
             ${ICONS.history}
             <span>Historique</span>
@@ -596,11 +782,31 @@ function renderShellAndView() {
     `;
 
     modalsApi = initModals(rootEl, {
-      getProducts: () => state.products,
+      getProducts: () =>
+        state.modalTargetOwnerId && state.modalTargetOwnerId !== state.user.id
+          ? state.adminStockProducts
+          : state.products,
       getCurrency: () => state.currency,
       onSaveProduct: async (payload) => {
+        const targetOwnerId = state.modalTargetOwnerId || state.user.id;
+        const isShared = targetOwnerId !== state.user.id;
+
+        if (isShared && !state.isOnline) {
+          throw new Error('Connexion internet requise pour modifier le stock partagé.');
+        }
+
         if (payload.id) {
-          const res = await updateProduct(supabase, state.user.id, payload.id, payload);
+          const res = await updateProduct(supabase, targetOwnerId, payload.id, payload);
+          if (isShared) {
+            state.adminStockProducts = state.adminStockProducts.map((p) =>
+              p.id === payload.id
+                ? computeStockProducts([{ ...p, ...res.record }], state.adminStockMovements.filter((m) => m.produit_id === payload.id))[0]
+                : p
+            );
+            renderShellAndView();
+            showToast('Produit modifié.', 'success');
+            return;
+          }
           state.products = state.products.map((p) =>
             p.id === payload.id ? { ...p, ...res.record } : p
           );
@@ -611,7 +817,14 @@ function renderShellAndView() {
             'success'
           );
         } else {
-          const res = await createProduct(supabase, state.user.id, payload);
+          const res = await createProduct(supabase, targetOwnerId, payload);
+          if (isShared) {
+            const added = computeStockProducts([res.record], [])[0];
+            state.adminStockProducts = [added, ...state.adminStockProducts];
+            renderShellAndView();
+            showToast('Produit ajouté au stock partagé.', 'success');
+            return;
+          }
           state.products = [res.record, ...state.products];
           applyOptimisticCache();
           renderShellAndView();
@@ -622,12 +835,29 @@ function renderShellAndView() {
         }
       },
       onSaveMovement: async (payload, availableStock) => {
-        const res = await createMovement(supabase, state.user.id, payload, availableStock);
-        const prod = state.products.find((p) => p.id === payload.produit_id);
+        const targetOwnerId = state.modalTargetOwnerId || state.user.id;
+        const isShared = targetOwnerId !== state.user.id;
+
+        if (isShared && !state.isOnline) {
+          throw new Error('Connexion internet requise pour modifier le stock partagé.');
+        }
+
+        const res = await createMovement(supabase, targetOwnerId, payload, availableStock);
+        const list = isShared ? state.adminStockProducts : state.products;
+        const prod = list.find((p) => p.id === payload.produit_id);
         const enriched = {
           ...res.record,
           produits: res.record.produits || (prod ? { nom: prod.nom, unite: prod.unite, categorie: prod.categorie } : null),
         };
+
+        if (isShared) {
+          state.adminStockMovements = [enriched, ...state.adminStockMovements];
+          await refreshActiveSharedStockData();
+          renderShellAndView();
+          showToast('Mouvement enregistré.', 'success');
+          return;
+        }
+
         state.movements = [enriched, ...state.movements];
         applyOptimisticCache();
         renderShellAndView();
@@ -642,9 +872,12 @@ function renderShellAndView() {
       btn.addEventListener('click', () => {
         const nextRoute = btn.getAttribute('data-route');
         if (nextRoute === 'admin' && !state.isAdmin) return;
+        if (nextRoute === 'admin-stock' && state.sharedStocks.length === 0) return;
         state.route = nextRoute;
         if (nextRoute === 'admin') {
           refreshAdminRequests();
+        } else if (nextRoute === 'admin-stock') {
+          refreshActiveSharedStockData();
         }
         renderShellAndView();
       });
@@ -722,6 +955,12 @@ function renderShellAndView() {
   if (navAdminItem) navAdminItem.hidden = !state.isAdmin;
   if (mobileAdminBtn) mobileAdminBtn.hidden = !state.isAdmin;
 
+  const hasSharedAccess = state.sharedStocks.length > 0;
+  const navAdminStockItem = rootEl.querySelector('#nav-admin-stock-item');
+  const mobileAdminStockBtn = rootEl.querySelector('#mobile-nav-admin-stock-btn');
+  if (navAdminStockItem) navAdminStockItem.hidden = !hasSharedAccess;
+  if (mobileAdminStockBtn) mobileAdminStockBtn.hidden = !hasSharedAccess;
+
   const sidebarInstall = rootEl.querySelector('#sidebar-install-card');
   if (sidebarInstall) sidebarInstall.hidden = !state.canInstall;
 
@@ -780,8 +1019,15 @@ async function bootstrap() {
       state.accessStatus = null;
       state.isAdmin = false;
       state.pendingAccessRequests = [];
+      state.allUsers = [];
       state.adminError = null;
-      if (state.route === 'admin') state.route = 'dashboard';
+      state.sharedStocks = [];
+      state.selectedSharedAdminId = null;
+      state.adminStockProducts = [];
+      state.adminStockMovements = [];
+      state.modalTargetOwnerId = null;
+      subscribedSharedAdminId = null;
+      if (state.route === 'admin' || state.route === 'admin-stock') state.route = 'dashboard';
       state.products = [];
       state.movements = [];
       state.authMode = 'login';
@@ -858,7 +1104,7 @@ async function handleSignedIn(user) {
   if (state.isAdmin) {
     refreshAdminRequests();
   }
-  await syncAndRefresh({ silent: true });
+  await Promise.all([syncAndRefresh({ silent: true }), refreshSharedStocks()]);
 }
 
 bootstrap();
