@@ -180,7 +180,7 @@ ALTER TABLE public.acces_stock_partage ENABLE ROW LEVEL SECURITY;
 DROP POLICY IF EXISTS "acces_stock_partage_select" ON public.acces_stock_partage;
 CREATE POLICY "acces_stock_partage_select"
   ON public.acces_stock_partage FOR SELECT
-  USING (auth.uid() = admin_id OR auth.uid() = user_id);
+  USING (auth.uid() = admin_id OR (auth.uid() = user_id AND public.has_valid_access()));
 
 DROP POLICY IF EXISTS "acces_stock_partage_insert_admin" ON public.acces_stock_partage;
 CREATE POLICY "acces_stock_partage_insert_admin"
@@ -686,3 +686,16 @@ BEGIN
     ALTER PUBLICATION supabase_realtime ADD TABLE public.acces_stock_partage;
   END IF;
 END $$;
+
+ALTER TABLE public.acces_stock_partage REPLICA IDENTITY FULL;
+ALTER TABLE public.produits REPLICA IDENTITY FULL;
+ALTER TABLE public.mouvements REPLICA IDENTITY FULL;
+
+GRANT USAGE ON SCHEMA public TO authenticated;
+GRANT SELECT, INSERT, UPDATE ON public.acces_stock_partage TO authenticated;
+GRANT SELECT ON public.stock_produits TO authenticated;
+GRANT EXECUTE ON FUNCTION public.can_read_shared_stock(uuid) TO authenticated;
+GRANT EXECUTE ON FUNCTION public.can_edit_shared_stock(uuid) TO authenticated;
+GRANT EXECUTE ON FUNCTION public.lister_utilisateurs_admin() TO authenticated;
+GRANT EXECUTE ON FUNCTION public.definir_acces_stock_partage(uuid, text) TO authenticated;
+GRANT EXECUTE ON FUNCTION public.mes_acces_stocks_partages() TO authenticated;

@@ -204,11 +204,11 @@ BEGIN
   ) THEN
     CREATE POLICY "acces_stock_partage_select"
       ON public.acces_stock_partage FOR SELECT
-      USING (auth.uid() = admin_id OR auth.uid() = user_id);
+      USING (auth.uid() = admin_id OR (auth.uid() = user_id AND public.has_valid_access()));
   ELSE
     ALTER POLICY "acces_stock_partage_select"
       ON public.acces_stock_partage
-      USING (auth.uid() = admin_id OR auth.uid() = user_id);
+      USING (auth.uid() = admin_id OR (auth.uid() = user_id AND public.has_valid_access()));
   END IF;
 
   IF NOT EXISTS (
@@ -376,4 +376,35 @@ BEGIN
   ) THEN
     ALTER PUBLICATION supabase_realtime ADD TABLE public.acces_stock_partage;
   END IF;
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_publication_tables
+    WHERE pubname = 'supabase_realtime' AND schemaname = 'public' AND tablename = 'produits'
+  ) THEN
+    ALTER PUBLICATION supabase_realtime ADD TABLE public.produits;
+  END IF;
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_publication_tables
+    WHERE pubname = 'supabase_realtime' AND schemaname = 'public' AND tablename = 'mouvements'
+  ) THEN
+    ALTER PUBLICATION supabase_realtime ADD TABLE public.mouvements;
+  END IF;
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_publication_tables
+    WHERE pubname = 'supabase_realtime' AND schemaname = 'public' AND tablename = 'demandes_acces'
+  ) THEN
+    ALTER PUBLICATION supabase_realtime ADD TABLE public.demandes_acces;
+  END IF;
 END $$;
+
+ALTER TABLE public.acces_stock_partage REPLICA IDENTITY FULL;
+ALTER TABLE public.produits REPLICA IDENTITY FULL;
+ALTER TABLE public.mouvements REPLICA IDENTITY FULL;
+
+GRANT USAGE ON SCHEMA public TO authenticated;
+GRANT SELECT, INSERT, UPDATE ON public.acces_stock_partage TO authenticated;
+GRANT SELECT ON public.stock_produits TO authenticated;
+GRANT EXECUTE ON FUNCTION public.can_read_shared_stock(uuid) TO authenticated;
+GRANT EXECUTE ON FUNCTION public.can_edit_shared_stock(uuid) TO authenticated;
+GRANT EXECUTE ON FUNCTION public.lister_utilisateurs_admin() TO authenticated;
+GRANT EXECUTE ON FUNCTION public.definir_acces_stock_partage(uuid, text) TO authenticated;
+GRANT EXECUTE ON FUNCTION public.mes_acces_stocks_partages() TO authenticated;

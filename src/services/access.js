@@ -129,14 +129,35 @@ export async function setSharedStockAccess(client, targetUserId, niveau) {
 /**
  * Récupère les accès partagés accordés à l'utilisateur connecté.
  */
-export async function fetchMySharedStocks(client) {
+export async function fetchMySharedStocks(client, userId = null) {
   const { data, error } = await client.rpc('mes_acces_stocks_partages');
+  if (!error && Array.isArray(data)) {
+    return data.filter(
+      (s) => s.niveau === 'lecture_seule' || s.niveau === 'lecture_modification'
+    );
+  }
+
+  // Repli sur lecture directe protégée par RLS si la RPC échoue ou n'est pas encore en cache
+  if (userId) {
+    const { data: rows, error: tableErr } = await client
+      .from('acces_stock_partage')
+      .select('admin_id, niveau')
+      .eq('user_id', userId)
+      .in('niveau', ['lecture_seule', 'lecture_modification']);
+
+    if (!tableErr && Array.isArray(rows)) {
+      return rows.map((r) => ({
+        admin_id: r.admin_id,
+        admin_email: 'Administrateur',
+        niveau: r.niveau,
+      }));
+    }
+  }
+
   if (error) {
     throw new Error(error.message || 'Impossible de vérifier les accès partagés.');
   }
-  return (data || []).filter(
-    (s) => s.niveau === 'lecture_seule' || s.niveau === 'lecture_modification'
-  );
+  return [];
 }
 
 /**

@@ -39,9 +39,30 @@ describe('Administration, gestion des utilisateurs & stock partagé', () => {
     expect(migrationSql).toContain('CREATE OR REPLACE FUNCTION public.mes_acces_stocks_partages');
     expect(migrationSql).toContain('CREATE OR REPLACE FUNCTION public.can_read_shared_stock');
     expect(migrationSql).toContain('CREATE OR REPLACE FUNCTION public.can_edit_shared_stock');
+    expect(migrationSql).toContain('GRANT SELECT, INSERT, UPDATE ON public.acces_stock_partage TO authenticated');
+    expect(migrationSql).toContain('ALTER TABLE public.acces_stock_partage REPLICA IDENTITY FULL');
     expect(migrationSql).not.toMatch(/\bDROP\b/i);
     expect(migrationSql).not.toMatch(/\bDELETE\s+FROM\b/i);
     expect(migrationSql).not.toMatch(/\bTRUNCATE\b/i);
+  });
+
+  it('bascule sur acces_stock_partage en lecture directe si la RPC mes_acces_stocks_partages échoue', async () => {
+    const inMock = vi.fn().mockResolvedValue({
+      data: [{ admin_id: 'admin-1', niveau: 'lecture_seule' }],
+      error: null,
+    });
+    const eqMock = vi.fn().mockReturnValue({ in: inMock });
+    const selectMock = vi.fn().mockReturnValue({ eq: eqMock });
+    const client = {
+      rpc: vi.fn().mockResolvedValue({ data: null, error: { message: 'RPC unavailable' } }),
+      from: vi.fn().mockReturnValue({ select: selectMock }),
+    };
+
+    const shares = await fetchMySharedStocks(client, 'user-1');
+    expect(client.from).toHaveBeenCalledWith('acces_stock_partage');
+    expect(eqMock).toHaveBeenCalledWith('user_id', 'user-1');
+    expect(shares).toHaveLength(1);
+    expect(shares[0].niveau).toBe('lecture_seule');
   });
 
   it('vérifie l’accès utilisateur via la RPC serveur verifier_mon_acces', async () => {

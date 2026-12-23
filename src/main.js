@@ -89,6 +89,7 @@ const state = {
 
 let modalsApi = null;
 let realtimeChannel = null;
+let realtimeChannelSeq = 0;
 let subscribedSharedAdminId = null;
 
 function getActiveSharedStock() {
@@ -176,14 +177,16 @@ async function syncAndRefresh({ silent = false } = {}) {
 function subscribeRealtime() {
   if (!supabase || !state.user) return;
   if (realtimeChannel) {
-    supabase.removeChannel(realtimeChannel);
+    const oldChannel = realtimeChannel;
     realtimeChannel = null;
+    supabase.removeChannel(oldChannel);
   }
 
   const activeShare = getActiveSharedStock();
   subscribedSharedAdminId = activeShare?.admin_id || null;
+  realtimeChannelSeq += 1;
 
-  const channel = supabase.channel(`stock-sync-${state.user.id}`);
+  const channel = supabase.channel(`stock-sync-${state.user.id}-${realtimeChannelSeq}`);
 
   if (state.accessStatus === 'accepte' || state.isAdmin) {
     channel
@@ -268,7 +271,7 @@ async function refreshSharedStocks({ notifyIfRemoved = false } = {}) {
 
   const hadAccessBefore = state.sharedStocks.length > 0;
   try {
-    const shares = await fetchMySharedStocks(supabase);
+    const shares = await fetchMySharedStocks(supabase, state.user.id);
     state.sharedStocks = shares;
 
     if (!shares.some((s) => s.admin_id === state.selectedSharedAdminId)) {
@@ -292,8 +295,8 @@ async function refreshSharedStocks({ notifyIfRemoved = false } = {}) {
     if ((activeShare?.admin_id || null) !== subscribedSharedAdminId) {
       subscribeRealtime();
     }
-  } catch {
-    // En cas d'erreur réseau temporaire, on conserve l'état courant
+  } catch (err) {
+    console.warn('Vérification des accès partagés impossible :', err);
   }
 
   renderShellAndView();
@@ -997,9 +1000,18 @@ async function bootstrap() {
       renderStatusBanner();
       if (online && state.user) {
         syncAndRefresh();
+        refreshSharedStocks();
       }
     },
   });
+
+  if (typeof document !== 'undefined') {
+    document.addEventListener('visibilitychange', () => {
+      if (document.visibilityState === 'visible' && state.user && state.isOnline) {
+        refreshSharedStocks();
+      }
+    });
+  }
 
   if (!supabase) {
     renderShellAndView();
