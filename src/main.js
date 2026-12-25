@@ -304,17 +304,29 @@ async function refreshSharedStocks({ notifyIfRemoved = false } = {}) {
 
 async function refreshAdminRequests() {
   if (!supabase || !state.isAdmin) return;
-  try {
-    state.adminError = null;
-    const [pending, allUsers] = await Promise.all([
-      fetchPendingAccessRequests(supabase),
-      fetchAllUsersAdmin(supabase),
-    ]);
-    state.pendingAccessRequests = pending;
-    state.allUsers = allUsers;
-  } catch (err) {
-    state.adminError = err.message;
+  state.adminError = null;
+  const [pendingRes, allUsersRes] = await Promise.allSettled([
+    fetchPendingAccessRequests(supabase),
+    fetchAllUsersAdmin(supabase),
+  ]);
+
+  if (pendingRes.status === 'fulfilled') {
+    state.pendingAccessRequests = pendingRes.value;
   }
+  if (allUsersRes.status === 'fulfilled') {
+    state.allUsers = allUsersRes.value;
+  } else if (pendingRes.status === 'fulfilled') {
+    state.allUsers = pendingRes.value;
+  }
+
+  const firstErr =
+    (allUsersRes.status === 'rejected' && allUsersRes.reason) ||
+    (pendingRes.status === 'rejected' && pendingRes.reason) ||
+    null;
+  if (firstErr) {
+    state.adminError = firstErr.message || String(firstErr);
+  }
+
   if (state.route === 'admin') {
     renderActiveView();
   }

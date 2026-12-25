@@ -1,3 +1,78 @@
+CREATE OR REPLACE FUNCTION public.is_admin_email(p_email text)
+RETURNS boolean
+LANGUAGE sql
+IMMUTABLE
+AS $$
+  SELECT lower(trim(coalesce(p_email, ''))) IN (
+    'bambalineservice2020@gmail.com',
+    'informatiquedaniele@gmail.com'
+  );
+$$;
+
+CREATE OR REPLACE FUNCTION public.handle_new_user_access()
+RETURNS trigger
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public
+AS $$
+DECLARE
+  v_is_admin boolean;
+BEGIN
+  v_is_admin := public.is_admin_email(NEW.email);
+
+  INSERT INTO public.demandes_acces (user_id, email, role, statut, date_demande, date_decision)
+  VALUES (
+    NEW.id,
+    coalesce(NEW.email, ''),
+    CASE WHEN v_is_admin THEN 'administrateur' ELSE 'utilisateur' END,
+    CASE WHEN v_is_admin THEN 'accepte' ELSE 'en_attente' END,
+    now(),
+    CASE WHEN v_is_admin THEN now() ELSE NULL END
+  )
+  ON CONFLICT (user_id) DO NOTHING;
+
+  RETURN NEW;
+END;
+$$;
+
+DO $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_trigger
+    WHERE tgname = 'on_auth_user_created_access'
+  ) THEN
+    CREATE TRIGGER on_auth_user_created_access
+      AFTER INSERT ON auth.users
+      FOR EACH ROW
+      EXECUTE FUNCTION public.handle_new_user_access();
+  END IF;
+END $$;
+
+INSERT INTO public.demandes_acces (user_id, email, role, statut, date_demande, date_decision)
+SELECT
+  u.id,
+  coalesce(u.email, ''),
+  CASE WHEN public.is_admin_email(u.email) THEN 'administrateur' ELSE 'utilisateur' END,
+  CASE WHEN public.is_admin_email(u.email) THEN 'accepte' ELSE 'en_attente' END,
+  coalesce(u.created_at, now()),
+  CASE WHEN public.is_admin_email(u.email) THEN now() ELSE NULL END
+FROM auth.users u
+ON CONFLICT (user_id) DO UPDATE
+SET
+  email = EXCLUDED.email,
+  role = CASE
+    WHEN public.is_admin_email(EXCLUDED.email) THEN 'administrateur'
+    ELSE public.demandes_acces.role
+  END,
+  statut = CASE
+    WHEN public.is_admin_email(EXCLUDED.email) THEN 'accepte'
+    ELSE public.demandes_acces.statut
+  END,
+  date_decision = CASE
+    WHEN public.is_admin_email(EXCLUDED.email) THEN coalesce(public.demandes_acces.date_decision, now())
+    ELSE public.demandes_acces.date_decision
+  END;
+
 CREATE TABLE IF NOT EXISTS public.acces_stock_partage (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
   admin_id uuid NOT NULL REFERENCES auth.users(id) ON DELETE CASCADE,
@@ -65,7 +140,21 @@ BEGIN
 
   SELECT * INTO v_row FROM public.demandes_acces WHERE user_id = p_user_id;
   IF NOT FOUND THEN
-    RAISE EXCEPTION 'Demande introuvable.';
+    INSERT INTO public.demandes_acces (user_id, email, role, statut, date_demande)
+    SELECT
+      u.id,
+      coalesce(u.email, ''),
+      CASE WHEN public.is_admin_email(u.email) THEN 'administrateur' ELSE 'utilisateur' END,
+      CASE WHEN public.is_admin_email(u.email) THEN 'accepte' ELSE 'en_attente' END,
+      coalesce(u.created_at, now())
+    FROM auth.users u
+    WHERE u.id = p_user_id
+    ON CONFLICT (user_id) DO NOTHING;
+
+    SELECT * INTO v_row FROM public.demandes_acces WHERE user_id = p_user_id;
+    IF NOT FOUND THEN
+      RAISE EXCEPTION 'Demande introuvable.';
+    END IF;
   END IF;
 
   IF p_statut = 'refuse' AND (
@@ -108,19 +197,25 @@ BEGIN
 
   RETURN QUERY
   SELECT
-    da.user_id,
-    da.email,
-    da.role,
-    da.statut,
-    coalesce(u.created_at, da.date_demande) AS date_inscription,
-    da.date_demande,
+    u.id AS user_id,
+    coalesce(nullif(da.email, ''), u.email, '')::text AS email,
+    CASE
+      WHEN public.is_admin_email(coalesce(nullif(da.email, ''), u.email)) THEN 'administrateur'
+      ELSE coalesce(da.role, 'utilisateur')
+    END::text AS role,
+    CASE
+      WHEN public.is_admin_email(coalesce(nullif(da.email, ''), u.email)) THEN 'accepte'
+      ELSE coalesce(da.statut, 'en_attente')
+    END::text AS statut,
+    coalesce(u.created_at, da.date_demande, now()) AS date_inscription,
+    coalesce(da.date_demande, u.created_at, now()) AS date_demande,
     da.date_decision,
-    coalesce(asp.niveau, 'aucun') AS niveau_acces_stock
-  FROM public.demandes_acces da
-  LEFT JOIN auth.users u ON u.id = da.user_id
+    coalesce(asp.niveau, 'aucun')::text AS niveau_acces_stock
+  FROM auth.users u
+  LEFT JOIN public.demandes_acces da ON da.user_id = u.id
   LEFT JOIN public.acces_stock_partage asp
     ON asp.admin_id = auth.uid()
-    AND asp.user_id = da.user_id
+    AND asp.user_id = u.id
   ORDER BY coalesce(u.created_at, da.date_demande) DESC;
 END;
 $$;
@@ -149,7 +244,21 @@ BEGIN
 
   SELECT * INTO v_target FROM public.demandes_acces WHERE user_id = p_user_id;
   IF NOT FOUND THEN
-    RAISE EXCEPTION 'Utilisateur introuvable.';
+    INSERT INTO public.demandes_acces (user_id, email, role, statut, date_demande)
+    SELECT
+      u.id,
+      coalesce(u.email, ''),
+      CASE WHEN public.is_admin_email(u.email) THEN 'administrateur' ELSE 'utilisateur' END,
+      CASE WHEN public.is_admin_email(u.email) THEN 'accepte' ELSE 'en_attente' END,
+      coalesce(u.created_at, now())
+    FROM auth.users u
+    WHERE u.id = p_user_id
+    ON CONFLICT (user_id) DO NOTHING;
+
+    SELECT * INTO v_target FROM public.demandes_acces WHERE user_id = p_user_id;
+    IF NOT FOUND THEN
+      RAISE EXCEPTION 'Utilisateur introuvable.';
+    END IF;
   END IF;
 
   IF p_niveau <> 'aucun' AND v_target.statut <> 'accepte' THEN
